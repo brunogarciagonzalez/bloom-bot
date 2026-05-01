@@ -1,0 +1,522 @@
+# 09 — MVP Implementation Plan
+
+> _"The journey of a thousand miles begins with a single step."_
+
+This is the build plan for the scope locked in [`08-scope-lock-in.md`](./08-scope-lock-in.md). It supersedes [`05-implementation-plan.md`](./05-implementation-plan.md), which was scoped to the broader "modernize + Kurdish" study. This file is narrower, tighter, and ordered for **shipping** rather than exploring.
+
+Effort scale: `XS = <½ day`, `S = ½–1 day`, `M = 2–3 days`, `L = ~1 week`.
+
+## Phase map
+
+```
+Phase 0 — Foundation                       (½ day)
+Phase 1 — De-risk (GO/NO-GO gate)          (2 days)
+Phase 2 — MT service (NLLB-200)            (2 days)
+Phase 3 — STT bump (large-v3-turbo)        (½ day)
+Phase 4 — Node bot skeleton                (2–3 days)
+Phase 5 — Python receive sidecar           (2–3 days)
+Phase 6 — End-to-end wire-up               (1 day)
+Phase 7 — Polish & ship                    (2 days)
+─────────────────────────────────────────────────
+                                  ~12–13 days
+```
+
+Add a 25% buffer for unknowns: **3–4 weeks of focused engineering** to a shipped v1.
+
+Phase 1 is a **gate**. If the DAVE smoke-test fails or NLLB Kurdish quality is unacceptable to native speakers, the plan stops and we re-spec before continuing.
+
+Phases 2 and 3 (MT service, STT bump) can run in parallel with Phase 4 (Node bot skeleton) once Phase 1 passes — they touch different services.
+
+---
+
+## Phase 0 — Foundation (~½ day)
+
+**Goal**: Clean slate on a new branch, with the existing parts we're keeping clearly identified and the parts we're dropping deleted. This phase is mechanical; it gets the working tree into a state where every file that exists is one we intend to keep.
+
+### 0.1 Branch + remote setup — `XS`
+
+- Remote `origin` removed (handled at the end of this session).
+- New branch: `vc-captions-mvp` (created from current `main`).
+- `main` is left untouched as the frozen upstream reference.
+
+### 0.2 Documentation in place — `XS`
+
+Already done — `documentations/00`–`09` capture audit findings, scope decisions, and this plan. Commit them as the first commit on the new branch.
+
+### 0.3 Delete what's not coming with us — `S`
+
+Files / directories to remove on the branch:
+
+- `src/processors/readText.ts`
+- `src/utils/AudioQueue.ts`
+- `src/utils/PlayerPool.ts`
+- `src/processors/recordAudio.ts` (replaced by sidecar)
+- `src/processors/translate.ts` (replaced in Phase 2)
+- `src/processors/recognizeRecording.ts` (rewritten as a thinner client in Phase 4)
+- `src/commands/start.ts`, `stop.ts`, `languages.ts`, `join.ts`, `leave.ts`, `status.ts` (replaced by the `/captions` and `/optout` surface in Phase 4)
+- `src/languages.ts` (rewritten in Phase 4 with the new schema)
+- `requirements.txt` (Coqui TTS deps no longer needed)
+- `cache/tts/` if present
+- The `python3` + Coqui pre-warm steps in the root `Dockerfile`
+- The `libretranslate` service block in `docker-compose.prod.yml`
+
+Files staying as-is until later phases:
+- `stt/` — kept; touched in Phase 3.
+- `.github/workflows/build-docker.yml` — kept; lightly edited in Phase 7.
+- `src/utils/settingsStorage.ts`, `src/utils/telemetry.ts`, `src/utils/writeToLog.ts`, `src/utils/is.ts` — kept; rewired in Phase 4.
+- `src/env.ts` — kept; will gain new vars in Phase 4.
+- `src/interactions.ts` — kept; bumped to API v10 in Phase 4.
+
+### 0.4 Project layout for the new architecture — `XS`
+
+Restructure the repo so the new services have a home:
+
+```
+.
+├── bot/                      ← Node bot (was src/, moved)
+├── voice-recv/               ← new, py-cord receive sidecar (Phase 5)
+├── stt/                      ← Rust whisper.cpp service (kept; bumped in Phase 3)
+├── mt/                       ← new, NLLB-200 MT service (Phase 2)
+├── documentations/           ← unchanged
+├── docker-compose.prod.yml   ← rewritten in Phase 7
+├── Dockerfile                ← becomes bot/Dockerfile in Phase 4
+└── README.md                 ← rewritten in Phase 7
+```
+
+This is just file moves; no behavior change. A single commit per move keeps history readable.
+
+### Phase 0 done when
+
+- `git status` is clean on `vc-captions-mvp` after the cleanup commits.
+- `pnpm install` in `bot/` succeeds (with broken types still allowed — Phase 4 fixes them).
+- `cargo build` in `stt/` still succeeds.
+
+---
+
+## Phase 1 — De-risk (~2 days, GO/NO-GO)
+
+This phase produces three small artifacts whose only purpose is to confirm the architecture works on real Discord and real audio. Each is a throwaway script — none of this code ships. The output is a yes/no answer per artifact, and the project commits to a delivery date only after all three are yes.
+
+### 1.1 DAVE proof-of-receive in py-cord — `S`
+
+Stand up a ~100-line Python script using `py-cord 2.6+` with the `voice_recv` extension. Log in with a test bot token, join a real (non-stage) voice channel in a guild that has DAVE enforcement on, subscribe to a single speaker, and log decoded PCM frame counts and a per-utterance summary (start ts, end ts, byte count, brief energy stat).
+
+**Pass**: PCM frames flow continuously while the speaker talks; silence-detected end-of-utterance fires within ~1 s of the speaker stopping; no reconnect loops over a 5-minute test.
+
+**Fail**: any of the above. If receive fails on py-cord, v1 is blocked and we have to revisit (the documented alternatives — Stage-only or upstreaming a JS DAVE fix — are very different products).
+
+### 1.2 NLLB-200 quality spot-check — `S`
+
+Run 20 representative English sentences (mix of casual chat, religious phrasing, technical terms, names, sentence fragments) through `facebook/nllb-200-distilled-600M` for `eng_Latn → ckb_Arab`, `eng_Latn → kmr_Latn`, and `eng_Latn → spa_Latn`. Have a Sorani-speaking and (if available) Kurmanji-speaking reviewer rate each output on a 3-point scale (correct / understandable / wrong). Spanish is a sanity baseline only.
+
+**Pass**: ≥80% rated correct or understandable for each Kurdish dialect. Spanish should be near-perfect.
+
+**Fail (Kurdish)**: bump to `nllb-200-distilled-1.3B`. Recompute infra: +3 GB RAM, +1 vCPU, ~2× latency. Re-run the spot-check. If still failing, escalate to user — NLLB may not be the right engine; cloud MT (e.g., GPT-4o-mini with a prompt) is the fallback at ~$80/guild/month.
+
+**Fail (Spanish)**: this would mean the model is broken; investigate before proceeding.
+
+### 1.3 STT-on-host smoke — `XS`
+
+Run `whisper-large-v3-turbo` (via whisper.cpp) on a representative 10-second English voice-chat clip on the actual target host. Measure CPU latency end-to-end and resident RAM.
+
+**Pass**: ≤1.5 s wall-clock per 10-second clip; ≤2 GB resident.
+
+**Fail**: drop to `large-v3-turbo` quantized, or budget for GPU.
+
+### 1.4 End-to-end latency vertical slice — `S`
+
+Wire 1.1 + 1.3 + 1.2 manually (no UI, no Discord posting): a Python script that captures one utterance via py-cord, POSTs it to whisper, POSTs the English text to NLLB, prints the Sorani output. Measure stage latencies and total wall-clock from end-of-speech.
+
+**Pass**: ≤3 s typical from end-of-speech to "translation string ready" on the target host. This anchors all later UX expectations.
+
+**Fail**: re-spec hardware or model sizes before continuing.
+
+### Phase 1 done when
+
+- All four sub-checks pass.
+- A short note (1 page, in `documentations/10-de-risk-results.md`) records observed latencies, model versions, and reviewer feedback for the Kurdish spot-check. This becomes evidence for any future "is this still working" debugging.
+
+---
+
+## Phase 2 — MT service (NLLB-200) (~2 days)
+
+A standalone HTTP service that the Node bot calls. Self-contained — can be developed in isolation while Phase 4 progresses on the Node side.
+
+### 2.1 Pick the runtime — `XS`
+
+Use `ctranslate2` for inference. Model: `facebook/nllb-200-distilled-600M`. Quantization: `int8`. This combination gives 2–4× speedup over raw HuggingFace transformers and fits in ~2.4 GB RAM.
+
+If Phase 1.2 escalated to 1.3B, use that instead — same code path, just a bigger model directory and more RAM.
+
+### 2.2 Convert and pin the model — `S`
+
+A `mt/convert.py` script that:
+- Downloads `facebook/nllb-200-distilled-600M`.
+- Converts with `ct2-transformers-converter --quantization int8`.
+- Outputs to `mt/model/`.
+
+The Dockerfile runs this at build time so the image ships with the converted model baked in. Build is slow (~10 min), runtime is fast.
+
+### 2.3 FastAPI wrapper — `S`
+
+```
+POST /translate
+  body: { text: string, source: "eng_Latn", target: "ckb_Arab" | "kmr_Latn" | "spa_Latn" | … }
+  response: { translation: string }
+GET  /health
+  response: { ok: true, model: "nllb-200-distilled-600M", warm: true }
+```
+
+- `/health` returns `warm: false` until the model is loaded into memory. Used by the bot's startup gate.
+- Source/target are FLORES-200 codes; the bot is responsible for passing the right ones from `bot/src/languages.ts`.
+- Requests longer than ~256 tokens get split at sentence boundaries, translated, and rejoined. NLLB's quality drops on long input.
+
+### 2.4 Containerize — `XS`
+
+`mt/Dockerfile` based on `python:3.12-slim`. Single process, single port. Healthcheck runs `/health` until `warm: true`.
+
+### 2.5 Smoke tests — `XS`
+
+A `mt/test.sh` that curls `/translate` for each launch language with a representative phrase. Runs in CI as a sanity check.
+
+### Phase 2 done when
+
+- `docker compose up mt` brings the service up.
+- `curl localhost:8080/translate` returns plausible Sorani, Kurmanji, and Spanish translations for an English input.
+- `/health` reports `warm: true` within 30 s of cold start.
+
+---
+
+## Phase 3 — STT bump (~½ day)
+
+The existing `stt/` Rust service is structurally fine. The work is bumping the model and the toolchain.
+
+### 3.1 Model bump — `XS`
+
+In `stt/Dockerfile`, change the `ggml-small.bin` download URL to `ggml-large-v3-turbo.bin`. Verify the host has ~2 GB RAM available for the resident model.
+
+### 3.2 Whisper-rs / Rust toolchain bump — `XS`
+
+Bump `whisper-rs` to a current version compatible with `large-v3-turbo` ggml format. Bump the Rust base image (`rust:1.71` → current stable).
+
+### 3.3 Translate-mode behavior — `XS`
+
+The current `stt/src/main.rs` calls `params.set_translate(true)` and `params.set_language(Some("en"))`. Confirm this still does what we want: input audio is forced to be interpreted as English (or auto-detected and translated to English if not). For the v1 use case this is correct — speakers are English; the translate-mode is a useful hedge if a non-English utterance lands accidentally.
+
+### 3.4 Latency benchmark — `XS`
+
+A short shell script that POSTs a 10-second test WAV and measures response time. Compare to the budget from Phase 1.3.
+
+### Phase 3 done when
+
+- `docker compose up stt` brings the service up with the new model.
+- A 10-second English WAV POSTed to `/recognize` returns a sensible transcript in ≤1.5 s on the target host.
+
+---
+
+## Phase 4 — Node bot skeleton (~2–3 days)
+
+The orchestrator. Owns slash commands, settings storage, opt-out, the `/transcript` ingestion endpoint, and Discord channel posting.
+
+### 4.1 Fresh `bot/package.json` — `XS`
+
+Dependencies (current versions):
+- `discord.js` ^14.26.x
+- `@discordjs/builders`, `@discordjs/rest` (current)
+- `discord-api-types` (current major, v10)
+- `ioredis`
+- `zod`
+- `posthog-node` (^5)
+- `fastify` or `hono` for the inbound HTTP endpoint (small, no Express)
+- `pino` for structured logs
+
+Removed: `@discordjs/voice`, `@discordjs/opus`, `opusscript`, `execa`, `prism-media`. Voice receive is no longer Node's job; voice send is not in v1.
+
+### 4.2 `bot/src/env.ts` — `XS`
+
+Zod-validated env. New variables:
+- `BOT_TOKEN`, `CLIENT_ID` (existing)
+- `REDIS_URL`
+- `STT_URL` (e.g., `http://stt:8080`)
+- `MT_URL` (e.g., `http://mt:8080`)
+- `SIDECAR_BASE_URL` (e.g., `http://voice-recv:9090`) — bot calls this for join/leave
+- `SIDECAR_SHARED_SECRET` — HMAC for inter-service auth in both directions
+- `BOT_INGEST_PORT` (default 8000) — port the sidecar POSTs transcripts to
+- `POSTHOG_API_KEY` (optional)
+- `HEARTBEAT_URL` (optional — fix `.optional()` from the audit)
+
+### 4.3 `bot/src/languages.ts` — `XS`
+
+```ts
+export const TARGETS = {
+  spanish:  { displayName: 'Spanish',  icon: '🇪🇸',
+              translatorCode: 'spa_Latn', script: 'latin',  direction: 'ltr' },
+  sorani:   { displayName: 'Sorani Kurdish', icon: '🇮🇶',
+              translatorCode: 'ckb_Arab', script: 'arabic', direction: 'rtl' },
+  kurmanji: { displayName: 'Kurmanji Kurdish', icon: '🇹🇷',
+              translatorCode: 'kmr_Latn', script: 'latin',  direction: 'ltr' },
+} as const;
+```
+
+The `/captions on target:` choice list is generated from this map's keys.
+
+### 4.4 Settings storage — `S`
+
+In Redis:
+- `captions:config:<guildId>` — JSON `{ textChannelId: string }` (set by `/captions setup`, persistent).
+- `captions:active:<guildId>` — JSON `{ voiceChannelId, target, activatedBy, activatedAt }` (set by `/captions on`, deleted by `/captions off`). 24-hour TTL as a safety net.
+- `captions:optout:<guildId>` — Redis SET of userIds.
+
+A small typed wrapper around `ioredis` lives in `bot/src/storage/captions.ts`. No ad-hoc Redis calls elsewhere.
+
+### 4.5 Slash commands — `M`
+
+`bot/src/commands/captions.ts` — single file, subcommand pattern:
+- `setup channel:<text channel>` — requires `Manage Channels`. Validates the channel is a text channel the bot can send to. Stores `captions:config`. Replies with confirmation including the next step ("members can now run /captions on").
+- `on target:<choice>` — validates: `captions:config` exists, member is in a voice channel, bot has Send + Embed in the configured channel, member is not opted out. Stores `captions:active`. Calls `SIDECAR_BASE_URL/voice/join` with `{guildId, voiceChannelId}`. Posts the activation marker into the captions channel: _"Captions on — translating English voice in #VC-name to Sorani Kurdish. Members can /optout."_
+- `off` — calls sidecar `/voice/leave`, deletes `captions:active`, posts a "captions ended" marker.
+- `status` — replies (ephemeral) with current config and active state.
+
+`bot/src/commands/optout.ts`, `optin.ts` — toggles membership in `captions:optout:<guildId>`.
+
+### 4.6 Caption rendering — `S`
+
+`bot/src/render/postCaption.ts` — takes `{guildId, speaker: GuildMember, originalText, translatedText, target}`, builds a Discord embed:
+- Title: speaker display name + avatar (thumbnail).
+- Description: translated text. If `target.direction === 'rtl'`, prefix with `‏` (Right-to-Left mark).
+- Footer: original English text in subdued style, prefixed with the language icon.
+- Color: per-target accent.
+
+Posts to the configured text channel. Handles `DiscordAPIError[50013]` (Missing Permissions) by emitting one in-VC notice (via the bot's voice-state side, _not_ the captions channel) and pausing for that guild until reconfigured.
+
+### 4.7 Inbound `/transcript` HTTP endpoint — `S`
+
+A small Fastify/Hono server on `BOT_INGEST_PORT`:
+
+```
+POST /transcript
+  headers: X-Sidecar-Auth: <hmac of body using SIDECAR_SHARED_SECRET>
+  body: { guildId, voiceChannelId, userId, englishText, capturedAt }
+  response: 204
+```
+
+Handler:
+1. Verify HMAC.
+2. Fetch `captions:active:<guildId>`. If missing or `voiceChannelId` mismatch, drop (the sidecar may be slow; drop is preferable to posting stale captions).
+3. Check `captions:optout:<guildId>` set for `userId` — drop if opted out.
+4. Call `MT_URL/translate` with target derived from active config.
+5. Resolve the speaker to a `GuildMember`.
+6. Call `postCaption`.
+
+Errors at any step are logged and dropped silently — captions are best-effort.
+
+### 4.8 Slash command deploy script — `XS`
+
+`bot/scripts/deploy-commands.ts`. v10 REST. Two modes: global (slow propagation) or guild-scoped (instant, for dev).
+
+### 4.9 Mock-mode for offline dev — `XS`
+
+A `BOT_MOCK_PIPELINE=1` env that fakes STT and MT responses so the bot can be exercised end-to-end without the other services running. Saves ~30 minutes per dev cycle.
+
+### Phase 4 done when
+
+- `pnpm dev` starts the bot, slash commands deploy to the dev guild.
+- `/captions setup #channel` works (writes to Redis, replies confirm).
+- `/captions on target:spanish` writes active state and calls a stubbed sidecar (Phase 5 builds the real one).
+- `/captions status` reads correctly.
+- `POST /transcript` with a fake English text posts a Spanish embed (via real `mt/` service) into the configured channel.
+- `tsc` is clean.
+
+---
+
+## Phase 5 — Python receive sidecar (~2–3 days)
+
+The piece that makes DAVE-protected audio reach the pipeline. Owns one Discord bot login (separate from the Node bot's? — see §5.1), receives audio, segments it into utterances, ships transcripts.
+
+### 5.1 Bot identity decision — `XS`
+
+A bot token can have only one gateway connection. The Node bot already holds a gateway connection for slash commands. So the sidecar needs **its own bot token, registered as a separate Discord application**: `LiveTranslator-Voice`. This bot is invited to guilds with `Connect` and `Speak` permissions only — no slash commands. Its sole job is voice receive.
+
+Yes, this means **two bots in each guild**: one for commands (`LiveTranslator`), one for voice (`LiveTranslator-Voice`). This is clean architecturally (failure isolation, separate rate-limit buckets) and is how every two-process Discord bot works.
+
+The `/captions on` flow becomes: Node bot stores active state → Node bot RPCs the sidecar → sidecar (using its own token) joins the VC. The user sees both bots in the VC member list.
+
+### 5.2 Bootstrap — `S`
+
+`voice-recv/main.py` using `py-cord 2.6+` and `discord-ext-voice-recv`. Single bot. Hono-equivalent HTTP server (FastAPI) on `9090` for receiving join/leave commands from the Node bot.
+
+### 5.3 RPC endpoints — `XS`
+
+```
+POST /voice/join   { guildId, voiceChannelId }   → 204
+POST /voice/leave  { guildId }                    → 204
+GET  /health                                      → { ok, currentVCs }
+```
+
+HMAC-authenticated using `SIDECAR_SHARED_SECRET`. The bot tracks at most one active VC per guild, matching the v1 constraint.
+
+### 5.4 Receive + utterance segmentation — `M`
+
+`py-cord`'s `voice_recv` provides per-user PCM streams. For each user:
+- Buffer 16 kHz mono PCM frames.
+- Detect end-of-utterance: 700 ms of silence (RMS energy below threshold). This matches Phase 2.7 of `05-implementation-plan.md` — the existing 100 ms threshold is too aggressive; 700 ms gives whisper better segments.
+- On end-of-utterance, encode to 16 kHz mono WAV in memory.
+
+Edge cases to handle:
+- User leaves VC mid-utterance → flush buffer.
+- User is in opt-out set (sidecar has a Redis client too, reads `captions:optout` set on each new utterance) → discard buffer without shipping.
+- Silence-only segments → discard.
+- Very long utterances (>30 s) → forced flush at 30 s to keep latency bounded.
+
+### 5.5 STT call — `XS`
+
+For each completed WAV:
+- POST to `STT_URL/recognize` with the WAV as multipart upload.
+- Receive English text.
+
+If STT errors, log and skip. Don't retry — the speech moment has passed.
+
+### 5.6 Transcript handoff to Node bot — `XS`
+
+POST the English text + metadata to `BOT_INGEST_URL/transcript` with HMAC auth. Body matches Phase 4.7's contract.
+
+### 5.7 Reconnect / resilience — `S`
+
+py-cord handles gateway reconnects natively. For voice: on disconnect, attempt rejoin up to 5 times with backoff, then give up and emit a "captions interrupted" log. The Node bot's `/health` polling (Phase 7) surfaces this.
+
+### 5.8 Containerize — `XS`
+
+`voice-recv/Dockerfile` based on `python:3.12-slim` plus the Opus and FFmpeg system deps py-cord needs.
+
+### Phase 5 done when
+
+- `docker compose up voice-recv` brings the bot online; it appears in the guild member list.
+- `POST /voice/join` causes the bot to join the requested VC.
+- A test speaker in that VC produces utterance WAVs that are POSTed to a stub `BOT_INGEST_URL` (or to the real bot from Phase 4 if available).
+- `POST /voice/leave` causes the bot to leave cleanly.
+
+---
+
+## Phase 6 — End-to-end wire-up (~1 day)
+
+All four services exist; this phase makes them work together as a product.
+
+### 6.1 docker-compose for local dev — `S`
+
+A `docker-compose.dev.yml` that brings up Redis + STT + MT + bot + voice-recv with shared network and the `SIDECAR_SHARED_SECRET` injected. Health-gated startup: bot waits for MT `/health` to report `warm: true` before announcing ready.
+
+### 6.2 Smoke run — `S`
+
+In a real Discord guild:
+1. `/captions setup channel:#vc-captions`.
+2. Join a non-stage VC.
+3. `/captions on target:spanish`. Verify both bots join, activation marker posts.
+4. Speak English for 30 s. Verify Spanish embeds appear with ≤3 s latency.
+5. `/captions on target:sorani`. Verify the switch marker, Sorani embeds appear (RTL, Arabic script).
+6. `/optout`. Verify your subsequent speech doesn't get captioned.
+7. `/optin`. Verify it resumes.
+8. `/captions off`. Verify both bots leave.
+
+Issues found in this phase get fixed before Phase 7.
+
+### 6.3 Edge case sweep — `XS`
+
+- VC has zero speakers: nothing posts (no spurious empty captions).
+- Bot lacks Send permission in `#vc-captions`: in-VC notice; nothing crashes.
+- Two activators race (`/captions on` from both at once): last writer wins for active config; both get a confirmation. Acceptable.
+- Bot is moved to a different VC by an admin: voice connection state event triggers `/captions off`-equivalent cleanup.
+
+---
+
+## Phase 7 — Polish & ship (~2 days)
+
+### 7.1 Activation notice copy — `XS`
+
+Final wording for the activation embed: clear, friendly, mentions opt-out. Reviewed by the user before lock.
+
+### 7.2 Per-channel rate guard — `S`
+
+Discord's per-channel send limit is 5 msg / 5 s. Add a small batcher in `postCaption`: if more than 4 captions are queued within 1 s for the same channel, combine them into a single embed with multiple speaker lines. Avoids hitting the limit during overlapping speech.
+
+### 7.3 Logging hygiene — `XS`
+
+`pino` JSON logs from the bot; Python `structlog`-style JSON from the sidecar. No voice content ever logged at info level — only at debug, behind a flag. PostHog events: command invocations only.
+
+### 7.4 Heartbeat — `XS`
+
+Re-wire `HEARTBEAT_URL` from the existing pattern; mark optional in env (resolves Phase 1A.7 / R8).
+
+### 7.5 README rewrite — `S`
+
+User-facing README in the repo root: what the bot does, the two-bot setup model (with the reasoning), `/captions` command reference, supported languages and how to add more, deploy steps for self-hosters.
+
+### 7.6 docker-compose.prod.yml — `XS`
+
+Production compose with:
+- `bot`, `voice-recv`, `mt`, `stt`, `redis`.
+- Resource limits per the table in [`06-infra-and-cost.md`](./06-infra-and-cost.md) §"What runs where".
+- Restart policies.
+- A `.env.example` file showing all required env vars.
+
+### 7.7 CI updates — `XS`
+
+`.github/workflows/build-docker.yml` extended to build all four images (`bot`, `voice-recv`, `mt`, `stt`). Multi-arch (amd64 + arm64) for `bot` and `voice-recv`; amd64-only is fine for `mt` and `stt` (model weights don't benefit from arm64 builds at this size).
+
+### 7.8 30-minute soak — `XS`
+
+A live test in a real guild: leave captions on for 30 minutes with one or two speakers, watch RAM/CPU, watch for reconnect loops, watch for memory growth. Document numbers. If anything regresses, fix before declaring done.
+
+### 7.9 Privacy notice in the README — `XS`
+
+Per [`08-scope-lock-in.md`](./08-scope-lock-in.md) §9, document the privacy posture, opt-out flow, and admin-permission requirement so guild admins know what they're enabling.
+
+---
+
+## Phase 8 — Expansion (post-v1, optional)
+
+Tracked here so the architecture decisions in v1 stay aligned with the roadmap.
+
+- **More languages** — add rows to `bot/src/languages.ts`. Re-run Phase 1.2 spot-check per language. Consider switching to autocomplete when target count exceeds 25.
+- **Multi-target per VC** — extend the `captions:active` schema to a list of `{voiceChannelId, target}` pairs; fan-out in `postCaption`. Optional separate text channels per target. Mostly a UI/data-model change.
+- **Multi-VC per guild** — provision additional `LiveTranslator-Voice-N` bot identities. Sidecar gains a token pool and dispatches each `/voice/join` to a free bot.
+- **GPU STT** — optional. Whisper-large-v3 on GPU drops latency from ~1 s to ~150 ms. Worth it only if total latency budget is tight.
+- **Caption auto-expiry** — `/captions setup ... ttl:60min` flag. Cron job deletes old caption messages.
+- **Test scaffolding** — Vitest + a fake Discord adapter + a fake STT/MT. Cover the activation flow and the disconnect/rejoin path.
+
+---
+
+## Critical path
+
+```
+Phase 0 (½d) ── Phase 1 (2d, GATE) ──┬── Phase 2 (2d) ──┐
+                                     ├── Phase 3 (½d) ──┤
+                                     └── Phase 4 (3d) ──┴── Phase 5 (3d) ── Phase 6 (1d) ── Phase 7 (2d)
+```
+
+Phases 2, 3, 4 can overlap once Phase 1 is green. Phase 5 needs Phase 4's contract (the `/transcript` shape) but doesn't need Phase 4 to be running.
+
+**Optimistic shipping window**: 12 working days from "go" to a v1 that handles a real guild.
+
+**With buffer**: 16 working days, ~3–4 calendar weeks of focused engineering.
+
+---
+
+## Definition of done (v1)
+
+- [ ] In a real guild with DAVE enforcement on a non-stage VC:
+  - [ ] `/captions setup channel:#vc-captions` configures the channel.
+  - [ ] `/captions on target:spanish` makes the bot join, English speech appears as Spanish embeds within 3 s of end-of-speech.
+  - [ ] `/captions on target:sorani` switches; subsequent speech appears in Sorani Arabic script with proper RTL.
+  - [ ] `/captions on target:kurmanji` switches; subsequent speech appears in Kurmanji Latin.
+  - [ ] `/captions off` makes the bot leave cleanly.
+- [ ] `/optout` suppresses transcription for that user; `/optin` reverses.
+- [ ] Activation marker, switch marker, and end marker post correctly into the captions channel.
+- [ ] No reconnect loops, no memory growth >10% over a 30-minute soak.
+- [ ] CI green: all four images build for the targeted architectures.
+- [ ] README documents commands, two-bot setup, supported languages, and deploy.
+- [ ] Privacy posture documented; `Manage Channels` enforced on `/captions setup`.
+- [ ] `documentations/10-de-risk-results.md` exists with Phase 1 measurements.
+
+---
+
+_When the path looks long, the only useful step is the next one._
