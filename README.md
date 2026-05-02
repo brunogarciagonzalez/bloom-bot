@@ -24,8 +24,8 @@ sidecar, and emits text captions instead of synthesized speech.
 | 1 De-risk gate (DAVE / NLLB / STT) | ✅ pass (modulo Kurdish reviewer) |
 | 2 MT service (NLLB-200 + ctranslate2) | ✅ done |
 | 3 STT bump (whisper-large-v3-turbo) | ✅ code complete (prod perf TBD) |
-| 4 Node bot skeleton | ⏳ in progress |
-| 5 Python receive sidecar | |
+| 4 Node bot skeleton | ✅ code complete (pending live smoke) |
+| 5 Python receive sidecar | ✅ code complete (pending live smoke) |
 | 6 End-to-end wire-up | |
 | 7 Polish & ship | |
 

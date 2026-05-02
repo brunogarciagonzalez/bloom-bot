@@ -48,7 +48,7 @@ Don't relitigate v1 scope without reading that file.
 | 2 — MT service | ✅ DONE | `mt/` ctranslate2 int8 NLLB-200-distilled-600M behind FastAPI; `POST /translate` + `GET /health`; smoke-verified for spa/ckb/kmr; ~600 ms per short utterance |
 | 3 — STT bump | ✅ CODE COMPLETE (prod perf TBD) | Model bumped to `ggml-large-v3-turbo.bin`; whisper-rs `0.10 → 0.16`; Rust base `1.71 → 1.88`; `stt/src/main.rs` refactored for the 0.16 API (`state.as_iter()`); `linux/amd64` image builds and transcribes correctly. `stt/bench.sh` added. Native-Mac-CPU bench: ~4 s for an 11 s clip; production latency on Hetzner CPX31 is not yet measured (deferred to Phase 6/7). |
 | 4 — Node bot | ✅ DONE (pending live-Discord smoke) | discord.js 14.26 + fastify 5 + ioredis + zod + pino. Four slash commands (`/captions setup/on/off/status`), Stop button on activation marker, public audit log lines, hot-switch language same-VC, reject different-VC, auto-stop on empty VC, 19h TTL on `captions:active`. `POST /transcript` HMAC-verified, MT round-trip + embed render with RTL handling. `BOT_MOCK_PIPELINE=1` fakes outbound STT/MT for offline iteration. `pnpm build` + `pnpm typecheck` clean; bot boots, `/healthz` returns ok, bad-HMAC rejected. Five commits, top is `…`. |
-| 5 — Receive sidecar | ⏳ NOT STARTED | Productionize the smoke-test script + DAVE-decrypt patch |
+| 5 — Receive sidecar | ✅ CODE COMPLETE (pending live-Discord smoke) | `voice-recv/voice_recv/` Python package: discord.py 2.7+ + davey + voice-recv + the productionized DAVE-decrypt monkey-patch (`dave_patch.py`); `TranscribingSink` with packet-gap (~200ms) + 8s hard-cutoff segmentation; `numpy + scipy.signal.decimate` for 48kHz stereo -> 16kHz mono; FastAPI control plane on port 9090 (`POST /voice/join`, `/voice/leave`, `GET /health`) with `x-bot-secret` auth; sidecar -> bot HMAC matches the Fastify verifier byte-for-byte; multi-stage `Dockerfile`. Headless smoke passes; live test needs the second bot token registered + invited to WikiSubmission with Connect+Speak. Four commits, top is `…`. |
 | 6 — Wire end-to-end | depends on 4+5 | |
 | 7 — Polish & ship | | |
 
@@ -87,30 +87,42 @@ which library "should" work.
 
 ## 5. What you do next
 
-**The next phase to start is Phase 5 (Python receive sidecar).** Plan
+**The next phase to start is Phase 6 (end-to-end wire-up).** Plan
 detail is in [`09-mvp-implementation-plan.md`](./09-mvp-implementation-plan.md)
-§ Phase 5. In one paragraph:
+§ Phase 6. In one paragraph:
 
-> Productionize `voice-recv/scratch/smoke_dpy.py` into a long-running
-> service. Owns the second Discord bot identity (or the same one — see
-> §5.1), receives DAVE-protected audio, segments into utterances using
-> packet-gap detection + an ~8 s hard cutoff (per the §5.4 lock), POSTs
-> WAVs to `STT_URL`, then POSTs the resulting English transcripts to
-> the bot's `POST /transcript` endpoint with HMAC signed by
-> `SIDECAR_SHARED_SECRET`. Implements `POST /voice/join` and
-> `POST /voice/leave` for the bot to call.
+> Glue Phases 0-5 with `docker-compose.dev.yml` (already partially in
+> place), real shared `SIDECAR_SHARED_SECRET`, network names so
+> `STT_URL=http://stt:8000` etc. resolve. Verify the full path: speak
+> in WikiSubmission VC -> sidecar captures -> stt transcribes ->
+> bot translates via mt -> embed posts to the captions channel with
+> the right speaker attribution and target-language formatting.
 
-Estimated 2–3 days. **Get the user's goahead before starting.**
+**Before Phase 6, live-smoke Phase 5 + Phase 4 together** (this is
+the Phase 6 verification, more or less, just outside docker-compose):
 
-**Before kicking off Phase 5, the user should live-smoke Phase 4** in
-WikiSubmission: fill `bot/.env` with real BOT_TOKEN + CLIENT_ID +
-SIDECAR_SHARED_SECRET, run `pnpm --filter ./bot deploy-commands -- --guild=<id>`,
-then `pnpm --filter ./bot dev` with `BOT_MOCK_PIPELINE=1`, run
-`/captions setup #channel` and `/captions on target:spanish` and verify
-the activation marker + Stop button render correctly. Without the
-sidecar, captions won't actually fire, but the command surface +
-embed renderer can be exercised by `curl`-ing `POST /transcript` with
-fake English text and a valid HMAC.
+1. Register a SECOND Discord application (e.g., `LiveTranslator-Voice`)
+   in the Developer Portal. Get its BOT_TOKEN and CLIENT_ID. Invite it
+   to WikiSubmission with the **Connect + Speak** permissions only (no
+   slash-command scope).
+2. `cp voice-recv/.env.example voice-recv/.env`, fill in BOT_TOKEN,
+   CLIENT_ID, and the SAME `SIDECAR_SHARED_SECRET` you put in
+   `bot/.env`. Set `STT_URL` and `BOT_INGEST_URL` to point at your
+   running services (default `http://127.0.0.1:8000` works for both
+   if you run stt + bot locally on the same box).
+3. Bring up the stack in three terminals:
+   - `cd mt && ../.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8080`
+   - `docker run -p 8000:8000 stt:phase3` (the Phase 3 image)
+   - `cd bot && pnpm dev`  (no mock — we want real translation)
+   - `cd voice-recv && ../.venv-dpy/bin/python -m voice_recv`
+4. In WikiSubmission: `/captions setup channel:#captions-test` then
+   `/captions on target:arabic`. The Node bot calls the sidecar's
+   `POST /voice/join`. Both bots appear in the VC.
+5. Speak English in the VC. Within ~5 seconds you should see (a) a
+   pino INFO log line in the bot's stdout, and (b) the translated
+   embed appear in `#captions-test`.
+6. Click the **Stop captions** button -> sidecar leaves the VC, marker
+   updates, audit line posts.
 
 Phase 3 (STT image rebuild + whisper-rs bump) is done in code; the
 remaining piece is a production-host latency check, which slots into

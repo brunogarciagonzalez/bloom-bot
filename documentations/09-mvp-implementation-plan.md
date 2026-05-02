@@ -551,9 +551,24 @@ A `BOT_MOCK_PIPELINE=1` env that fakes STT and MT responses so the bot can be ex
 
 ---
 
-## Phase 5 — Python receive sidecar (~2–3 days)
+## Phase 5 — Python receive sidecar (~2–3 days) — ✅ CODE COMPLETE (pending live-Discord smoke)
 
-The piece that makes DAVE-protected audio reach the pipeline. Owns one Discord bot login (separate from the Node bot's? — see §5.1), receives audio, segments it into utterances, ships transcripts.
+> **Status 2026-05-02.** Four chunks landed in commits `9be2c90`,
+> `315f4d1`, … (chunk 3), and chunk 4 (this commit). DAVE-aware
+> AudioReader.callback productionized from the Phase 1.1 smoke;
+> packet-gap + 8 s hard-cutoff segmenter implemented per §5.4;
+> FastAPI control plane (POST /voice/join, /voice/leave, GET /health)
+> with `x-bot-secret` auth; sidecar -> bot HMAC matches the bot's
+> Fastify verifier byte-for-byte; multi-stage Dockerfile.
+>
+> Headless smoke confirmed: sidecar boots, FastAPI `/health` returns
+> `{ok:true, ready:false}` until Discord login, bad-secret /voice/join
+> returns 401, good-secret while not-ready returns 503. Live
+> verification (real second-bot token registered in Developer Portal,
+> joined to WikiSubmission with Connect+Speak) is the user's hands-on
+> step.
+
+The piece that makes DAVE-protected audio reach the pipeline. Owns one Discord bot login (separate from the Node bot's — see §5.1), receives audio, segments it into utterances, ships transcripts.
 
 > **Stack revised after Phase 1.1.** Original spec named py-cord;
 > empirically py-cord 2.7.2 has no DAVE support and the connection
