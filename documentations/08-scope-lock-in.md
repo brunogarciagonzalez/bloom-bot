@@ -6,6 +6,17 @@ This document captures the product, architecture, and UX decisions made after th
 
 If you only read one document in this folder before writing code, it should be this one.
 
+> **2026-05-02 deviation: opt-out descoped from v1.** The `/optout` and
+> `/optin` commands and the `captions:optout:*` Redis keys described
+> below (§2 "Privacy guards", §5 "/optout" command, §9 "Privacy
+> posture", §10 row 6, etc.) are **not** being built in v1. The deploy
+> target is a single close-knit private guild (WikiSubmission); per-user
+> privacy gating is unnecessary there. The data model and pipeline are
+> additive — re-introducing opt-out later requires only a new Redis SET
+> + a check in the bot's `/transcript` handler + the sidecar's
+> pre-STT filter, with no schema changes. See `09 §4.4–4.5` for the
+> v1-locked spec.
+
 ---
 
 ## 1. The product, in one paragraph

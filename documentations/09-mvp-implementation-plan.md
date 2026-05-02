@@ -352,20 +352,137 @@ The `/captions on target:` choice list is generated from this map's keys.
 
 In Redis:
 - `captions:config:<guildId>` — JSON `{ textChannelId: string }` (set by `/captions setup`, persistent).
-- `captions:active:<guildId>` — JSON `{ voiceChannelId, target, activatedBy, activatedAt }` (set by `/captions on`, deleted by `/captions off`). 24-hour TTL as a safety net.
-- `captions:optout:<guildId>` — Redis SET of userIds.
+- `captions:active:<guildId>` — JSON
+  `{ voiceChannelId, target, activatedBy, activatedAt, markerMessageId }`
+  (set by `/captions on`, deleted by `/captions off`). **19-hour TTL**
+  as a safety net for "bot crashed while a session was running and now
+  nobody knows it's stale." `markerMessageId` is the message ID of the
+  activation marker, kept so we can edit/disable the "Stop captions"
+  button when the session ends.
+
+**Opt-out is descoped from v1** (private close-knit server; no need
+for per-user privacy gating). No `captions:optout:*` keys, no opt-out
+checks anywhere in the pipeline. Re-introducing it later is additive
+and won't touch any of the keys above.
 
 A small typed wrapper around `ioredis` lives in `bot/src/storage/captions.ts`. No ad-hoc Redis calls elsewhere.
 
 ### 4.5 Slash commands — `M`
 
-`bot/src/commands/captions.ts` — single file, subcommand pattern:
-- `setup channel:<text channel>` — requires `Manage Channels`. Validates the channel is a text channel the bot can send to. Stores `captions:config`. Replies with confirmation including the next step ("members can now run /captions on").
-- `on target:<choice>` — validates: `captions:config` exists, member is in a voice channel, bot has Send + Embed in the configured channel, member is not opted out. Stores `captions:active`. Calls `SIDECAR_BASE_URL/voice/join` with `{guildId, voiceChannelId}`. Posts the activation marker into the captions channel: _"Captions on — translating English voice in #VC-name to Sorani Kurdish. Members can /optout."_
-- `off` — calls sidecar `/voice/leave`, deletes `captions:active`, posts a "captions ended" marker.
-- `status` — replies (ephemeral) with current config and active state.
+`bot/src/commands/captions.ts` — single file, subcommand pattern.
+**Four commands only**, no opt-out surface.
 
-`bot/src/commands/optout.ts`, `optin.ts` — toggles membership in `captions:optout:<guildId>`.
+#### `/captions setup channel:<#text channel>`
+
+- **Auth:** member must have `Manage Channels`.
+- Validates the channel is a text channel the bot can send messages
+  and embeds to.
+- Writes `captions:config:<guildId>`.
+- Reply (ephemeral confirmation to the runner): "Captions configured to
+  post in #channel. Members can now run `/captions on`."
+- **Public audit line** in the configured captions channel: `⚙ Captions
+  channel set to #channel by @Alice.`
+
+#### `/captions on target:<choice>`
+
+`target` is a `String` choice generated from `TARGETS` keys in §4.3.
+
+Validation order (fail fast, ephemeral error reply on each):
+1. `captions:config:<guildId>` must exist (else "Run `/captions setup`
+   first").
+2. Member must currently be in a voice channel (else "Join a voice
+   channel first").
+3. Bot must have View/Send/EmbedLinks on the configured captions
+   channel (else "I can't post in #channel — fix my permissions").
+4. **If `captions:active:<guildId>` exists:**
+   - **Same VC as the active session** → treat as a **language switch**.
+     Update `target` in `captions:active` (preserve `voiceChannelId`,
+     `activatedAt`, but update `activatedBy` to the new actor). No
+     sidecar call needed (still in the same VC). Edit the existing
+     activation marker to show the new target. Public audit line:
+     `🔁 Language switched to {target} by @Bob.`
+   - **Different VC** → **reject** with ephemeral error: "Captions are
+     already active in #Other-VC. Run `/captions off` first." (No
+     hot-switch across VCs — keeps the model simple and avoids "who
+     owns this session" disputes.)
+5. Otherwise (fresh activation):
+   - Call `SIDECAR_BASE_URL/voice/join` with
+     `{ guildId, voiceChannelId, target }`.
+   - On sidecar success, write `captions:active`.
+   - Post the activation marker into the captions channel (see §4.5.1).
+   - Save the marker's `messageId` into `captions:active`.
+
+#### `/captions off`
+
+- **Auth:** member must currently be in the same voice channel as the
+  bot (read `captions:active.voiceChannelId`, compare to the member's
+  current VC). If not, ephemeral error: "You must be in the captions VC
+  to stop them." (Cooperative model — anyone present can stop, mods
+  can timeout/ban any griefer.)
+- If no `captions:active`: ephemeral "Captions aren't on right now."
+- Calls `SIDECAR_BASE_URL/voice/leave`.
+- Deletes `captions:active`.
+- Edits the activation marker to disable the Stop button and replace
+  the body with: "Captions ended by @Bob at HH:MM."
+- Public audit line in the captions channel: `🛑 Captions stopped by
+  @Bob.`
+
+#### `/captions status`
+
+- **Ephemeral reply.** No audit line.
+- Shows: configured captions channel (or "not configured"), active
+  state (target, VC, activator, started-at) or "off".
+
+#### Auto-stop on empty VC
+
+The bot watches `voiceStateUpdate`. When the active VC's non-bot member
+count drops to zero, the bot triggers the same teardown as `/captions
+off` (sidecar leave + delete `captions:active` + edit marker), with the
+audit line: `🛑 Captions stopped — voice channel is empty.`
+
+The 19-hour TTL on `captions:active` is the second safety net: if the
+bot died while the VC was empty and missed the `voiceStateUpdate`,
+Redis expires the stale state on its own.
+
+### 4.5.1 Activation marker + Stop button — `XS`
+
+The "captions on" message posted to the captions channel is a
+discord.js `EmbedBuilder` + `ActionRowBuilder` with one
+`ButtonBuilder`:
+
+- Embed body: "Captions on — translating English voice in **#VC-name**
+  to **{target.displayName}** {target.icon}, started by @Alice."
+- Button: red, label "Stop captions", `customId: "captions:stop"`.
+
+`bot/src/interactions.ts` handles the `captions:stop` button click with
+the same auth and teardown logic as `/captions off` (must be in the
+bot's VC). On click, the button is disabled and the marker body is
+edited to the "captions ended" form (same as `/captions off` does).
+
+Hot-switch and `/captions off` both edit this marker rather than
+posting new ones, so the captions channel doesn't accumulate marker
+spam during a long session.
+
+### 4.5.2 Public audit logging — `XS`
+
+Session-affecting commands (`setup`, `on`, `off`, `on` as language
+switch, auto-stop on empty VC, Stop-button click) post a one-line
+audit message into the configured captions channel:
+
+| Action | Line |
+|---|---|
+| `setup` | `⚙ Captions channel set to #channel by @Alice.` |
+| `on` (fresh) | embedded in the activation marker — no separate line |
+| `on` (language switch) | `🔁 Language switched to {target} by @Bob.` |
+| `off` (slash or button) | `🛑 Captions stopped by @Bob.` |
+| auto-stop (empty VC) | `🛑 Captions stopped — voice channel is empty.` |
+
+Plain text messages, not embeds. Mods read these to attribute griefing
+and apply Discord-native timeout/ban (both of which prevent the user
+from running slash commands or rejoining the VC, so no further
+bot-side enforcement needed).
+
+`/captions status` is ephemeral and does not log.
 
 ### 4.6 Caption rendering — `S`
 
@@ -391,10 +508,9 @@ POST /transcript
 Handler:
 1. Verify HMAC.
 2. Fetch `captions:active:<guildId>`. If missing or `voiceChannelId` mismatch, drop (the sidecar may be slow; drop is preferable to posting stale captions).
-3. Check `captions:optout:<guildId>` set for `userId` — drop if opted out.
-4. Call `MT_URL/translate` with target derived from active config.
-5. Resolve the speaker to a `GuildMember`.
-6. Call `postCaption`.
+3. Call `MT_URL/translate` with target derived from active config.
+4. Resolve the speaker to a `GuildMember`.
+5. Call `postCaption`.
 
 Errors at any step are logged and dropped silently — captions are best-effort.
 
