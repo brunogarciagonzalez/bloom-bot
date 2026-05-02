@@ -6,10 +6,17 @@ davey>=0.1.5
 discord-ext-voice-recv @ git+https://github.com/imayhaveborkedit/discord-ext-voice-recv.git
 PyNaCl>=1.5
 
-# HTTP server (RPC from the Node bot) + clients (STT, bot ingest)
+# HTTP clients (outbound to STT and MT)
+httpx>=0.27
+
+# Optional /healthz HTTP server for Docker liveness checks (only spun up
+# if HEALTHZ_PORT is set in env).
 fastapi>=0.115,<1
 uvicorn[standard]>=0.32
-httpx>=0.27
+
+# Per-guild captions state (config + active session). redis-py 5+ ships
+# the asyncio client inline.
+redis>=5.0
 
 # PCM resampling: 48 kHz stereo s16 -> 16 kHz mono s16 for whisper
 numpy>=2.0

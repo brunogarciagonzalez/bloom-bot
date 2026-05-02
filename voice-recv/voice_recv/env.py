@@ -1,14 +1,14 @@
-"""Environment configuration via pydantic-settings.
+"""Unified env config for the single-bot live captions service.
 
-Loaded once at startup; shared across the gateway client and the
-FastAPI server.
+Loaded once at startup; shared by the gateway client, slash command
+handlers, voice state listener, and the segmenter pipeline.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import Field, HttpUrl
+from pydantic import Field, HttpUrl, RedisDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,25 +19,28 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # ---- Discord (the voice-only bot identity, NOT the Node bot's token) ---
+    # ---- Discord (the single bot identity) --------------------------------
     BOT_TOKEN: str = Field(min_length=20)
-    CLIENT_ID: str = Field(min_length=8)
+    # Optional: scope app commands to one guild for instant propagation
+    # during dev. Leave unset to deploy globally.
+    GUILD_ID: str | None = None
 
-    # ---- Inter-service URLs ------------------------------------------------
+    # ---- Inter-service URLs (the bot calls out; nobody calls in) ----------
     STT_URL: HttpUrl = Field(default=HttpUrl("http://127.0.0.1:8000"))
-    BOT_INGEST_URL: HttpUrl = Field(default=HttpUrl("http://127.0.0.1:8000"))
-    SIDECAR_SHARED_SECRET: str = Field(min_length=16)
+    MT_URL: HttpUrl = Field(default=HttpUrl("http://127.0.0.1:8080"))
+    REDIS_URL: RedisDsn = Field(default=RedisDsn("redis://127.0.0.1:6379"))
 
-    # ---- HTTP server -------------------------------------------------------
-    HTTP_HOST: str = "0.0.0.0"
-    HTTP_PORT: int = 9090
+    # ---- Optional /healthz HTTP server (for Docker liveness) --------------
+    # Set HEALTHZ_PORT to a port number to enable; leave unset to disable.
+    HEALTHZ_HOST: str = "0.0.0.0"
+    HEALTHZ_PORT: int | None = None
 
-    # ---- Utterance segmentation tunables (per 09 §5.4) ---------------------
+    # ---- Utterance segmentation tunables (per 09 §5.4) --------------------
     PACKET_GAP_MS: int = 200
     HARD_CUTOFF_S: float = 8.0
     GAP_WATCHER_INTERVAL_MS: int = 100
 
-    # ---- Misc --------------------------------------------------------------
+    # ---- Misc -------------------------------------------------------------
     LOG_LEVEL: str = "INFO"
     LIBOPUS_PATH: str | None = None  # override autodetect
 
