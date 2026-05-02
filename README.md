@@ -1,8 +1,8 @@
 # Discord Live Translator — `vc-captions-mvp`
 
 Realtime text captions for Discord voice channels. People speak English
-in voice; Spanish, Sorani Kurdish, or Kurmanji Kurdish text appears in a
-configured text channel.
+in voice; Spanish, Modern Standard Arabic, Sorani Kurdish, or Kurmanji
+Kurdish text appears in a configured text channel.
 
 This is an in-progress fork-and-gut rebuild of the original
 [`wotschofsky/discord-live-translator`](https://github.com/wotschofsky/discord-live-translator).
@@ -23,8 +23,8 @@ sidecar, and emits text captions instead of synthesized speech.
 | 0 Foundation | ✅ done |
 | 1 De-risk gate (DAVE / NLLB / STT) | ✅ pass (modulo Kurdish reviewer) |
 | 2 MT service (NLLB-200 + ctranslate2) | ✅ done |
-| 3 STT bump (whisper-large-v3-turbo) | ⚠️ partial |
-| 4 Node bot skeleton | ⏳ next |
+| 3 STT bump (whisper-large-v3-turbo) | ✅ code complete (prod perf TBD) |
+| 4 Node bot skeleton | ⏳ in progress |
 | 5 Python receive sidecar | |
 | 6 End-to-end wire-up | |
 | 7 Polish & ship | |
@@ -39,7 +39,7 @@ Five containers in docker-compose:
 ```
                      ┌──────────────────────────┐
    slash commands ──▶│  bot   (Node, Phase 4)   │── posts ─▶ Discord text channel
-                     │  /captions, /optout      │
+                     │  /captions               │
                      └─────┬──────────▲─────────┘
         join/leave RPC ↓             ↑ POST /transcript
                      ┌─────────────────────────┐
@@ -54,7 +54,7 @@ Five containers in docker-compose:
                      └──────────────────────────┘
 
                      ┌──────────────────────────┐
-                     │  mt (Python FastAPI)     │── Spanish/Sorani/Kurmanji text ──▶ bot
+                     │  mt (Python FastAPI)     │── Spanish/Arabic/Sorani/Kurmanji text ──▶ bot
                      │  NLLB-200 ctranslate2    │
                      └──────────────────────────┘
 
@@ -66,6 +66,7 @@ Five containers in docker-compose:
 ## Languages at launch
 
 - 🇪🇸 **Spanish** (`spa_Latn`)
+- 🇵🇸 **Modern Standard Arabic** (`arb_Arab`, RTL, Arabic script)
 - 🇮🇶 **Sorani Kurdish** (`ckb_Arab`, RTL, Arabic script)
 - 🇹🇷 **Kurmanji Kurdish** (`kmr_Latn`, Latin script)
 

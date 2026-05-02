@@ -29,7 +29,7 @@ A Discord bot that listens in **one voice channel at a time**, transcribes the E
 
 - **Input**: English speech from any speaker in the bot's current voice channel.
 - **Output**: Text captions posted as Discord embeds in a single text channel that the guild has configured up front.
-- **Languages at launch**: Spanish (`spa_Latn`), Sorani Kurdish (`ckb_Arab`, RTL), Kurmanji Kurdish (`kmr_Latn`).
+- **Languages at launch**: Spanish (`spa_Latn`), Modern Standard Arabic (`arb_Arab`, RTL), Sorani Kurdish (`ckb_Arab`, RTL), Kurmanji Kurdish (`kmr_Latn`).
 - **Activation model**: any guild member can run `/captions on target:<language>`; the bot joins their current VC and starts captioning into the configured text channel.
 - **One bot, one guild, one VC, one target at a time.** That constraint is product-side, not technical — the architecture supports more (see §6) but the v1 surface does not expose it.
 - **Privacy guards**: `/captions setup` requires `Manage Channels`; `/optout` is per-user and persistent across sessions.

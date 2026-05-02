@@ -339,12 +339,21 @@ Zod-validated env. New variables:
 export const TARGETS = {
   spanish:  { displayName: 'Spanish',  icon: '🇪🇸',
               translatorCode: 'spa_Latn', script: 'latin',  direction: 'ltr' },
+  arabic:   { displayName: 'Arabic',   icon: '🇵🇸',
+              translatorCode: 'arb_Arab', script: 'arabic', direction: 'rtl' },
   sorani:   { displayName: 'Sorani Kurdish', icon: '🇮🇶',
               translatorCode: 'ckb_Arab', script: 'arabic', direction: 'rtl' },
   kurmanji: { displayName: 'Kurmanji Kurdish', icon: '🇹🇷',
               translatorCode: 'kmr_Latn', script: 'latin',  direction: 'ltr' },
 } as const;
 ```
+
+`arabic` is **Modern Standard Arabic** (`arb_Arab`) — the formal literary
+register every Arabic speaker reads regardless of regional dialect, and
+the closest practical match to Classical/Quranic Arabic. NLLB-200 also
+ships eight regional varieties (Egyptian, Iraqi, Levantine N/S, Najdi,
+Moroccan, Tunisian, Yemeni); adding any of them later is a one-line
+addition to this map.
 
 The `/captions on target:` choice list is generated from this map's keys.
 

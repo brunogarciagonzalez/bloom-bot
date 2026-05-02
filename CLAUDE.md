@@ -7,8 +7,8 @@ automatically. Keep concise; longer context lives in `documentations/`.
 
 A Discord bot that emits realtime **text captions** in a configured
 text channel while people speak English in a voice channel. Targets at
-launch: Spanish, Sorani Kurdish, Kurmanji Kurdish. Multi-process Docker
-stack (bot, voice-recv, stt, mt, redis).
+launch: Spanish, Modern Standard Arabic, Sorani Kurdish, Kurmanji
+Kurdish. Multi-process Docker stack (bot, voice-recv, stt, mt, redis).
 
 This is the `vc-captions-mvp` branch — a fork-and-gut rebuild of the
 upstream `wotschofsky/discord-live-translator`. **Do not push to `main`**;

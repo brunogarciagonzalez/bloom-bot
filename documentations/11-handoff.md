@@ -19,8 +19,9 @@ chosen by whoever activated the bot, and posts the translation as
 **text captions** into a single configured Discord text channel.
 
 - Activator-driven, single-VC-per-guild, single-target at a time.
-- v1 launch languages: **Spanish** (`spa_Latn`), **Sorani Kurdish**
-  (`ckb_Arab`, RTL), **Kurmanji Kurdish** (`kmr_Latn`).
+- v1 launch languages: **Spanish** (`spa_Latn`), **Modern Standard
+  Arabic** (`arb_Arab`, RTL), **Sorani Kurdish** (`ckb_Arab`, RTL),
+  **Kurmanji Kurdish** (`kmr_Latn`).
 - Adding more languages later is one row in `bot/src/languages.ts`.
 - **Text only — no voice TTS.** That whole subsystem is deleted.
 
