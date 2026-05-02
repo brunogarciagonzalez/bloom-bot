@@ -34,7 +34,12 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--model-id",
-        default=os.environ.get("MT_MODEL_ID", "facebook/nllb-200-distilled-600M"),
+        # Default bumped 600M -> 1.3B (~2x VRAM/disk, noticeably better
+        # translation quality especially on shorter idiomatic input).
+        # Override via --model-id or MT_MODEL_ID env if you want the
+        # smaller variant; the 600M version is preserved at
+        # mt/model-600M/ on dev boxes that already had it converted.
+        default=os.environ.get("MT_MODEL_ID", "facebook/nllb-200-distilled-1.3B"),
     )
     parser.add_argument(
         "--output",
