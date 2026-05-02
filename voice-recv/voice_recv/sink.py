@@ -81,18 +81,44 @@ _HALLUCINATION_PHRASES: frozenset[str] = frozenset(
         "hmm",
         "mm",
         "mhm",
+        "what",
+        "huh",
+        "yeah",
+        "yes",
+        "no",
+        "right",
+        "oh",
+        "ah",
+        "ahh",
+        "eh",
+        "wow",
     }
+)
+
+
+# Whisper hallucinates URL-bearing PSA phrases on silence
+# ("For more information, visit www.fema.org", "Subscribe at
+# youtube.com/X", "Check out https://...", etc.). Real voice chat
+# almost never includes spoken URLs/domains, so any URL-like token
+# is high-signal evidence of a training-data fallback. False
+# positives on legitimate spoken URLs are rare and acceptable
+# (speaker can repeat).
+import re as _re
+
+_URL_LIKE_RE = _re.compile(
+    r"(?:https?://|www\.)\S+|\b\w[\w\-]*\.(?:com|org|net|edu|gov|io|ai|co|tv|me|app|dev)\b",
+    _re.IGNORECASE,
 )
 
 
 def _is_likely_hallucination(text: str) -> bool:
     """True if `text` looks like a whisper silence-hallucination."""
+    if _URL_LIKE_RE.search(text):
+        return True
     # Normalize: lowercase, strip leading/trailing whitespace + punctuation,
     # collapse internal whitespace.
-    import re
-
-    normalized = re.sub(r"[^\w\s]", "", text.lower()).strip()
-    normalized = re.sub(r"\s+", " ", normalized)
+    normalized = _re.sub(r"[^\w\s]", "", text.lower()).strip()
+    normalized = _re.sub(r"\s+", " ", normalized)
     if not normalized:
         return True  # empty / pure punctuation
     return normalized in _HALLUCINATION_PHRASES
@@ -122,6 +148,13 @@ class TranscribingSink(voice_recv.AudioSink):
         self._gap_watcher_interval_s = gap_watcher_interval_ms / 1000.0
         self._pending: dict[int, _Pending] = {}
         self._gap_task: Optional[asyncio.Task[None]] = None
+        # Per-user FIFO queue + consumer task. Each user's utterances
+        # are processed serially in capture order, so a slow MT call
+        # for utterance N never lets utterance N+1's caption post
+        # first. Different users still parallelize naturally because
+        # each has its own consumer task.
+        self._user_queues: dict[int, asyncio.Queue] = {}
+        self._user_consumers: dict[int, asyncio.Task] = {}
 
     # ---- voice-recv hooks --------------------------------------------------
 
@@ -173,6 +206,16 @@ class TranscribingSink(voice_recv.AudioSink):
         except asyncio.CancelledError:
             pass
         self._gap_task = None
+        # Drain + cancel per-user consumers too — VoiceManager calls
+        # stop_gap_watcher during teardown so this is a one-stop close.
+        for uid, task in list(self._user_consumers.items()):
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        self._user_consumers.clear()
+        self._user_queues.clear()
 
     async def _gap_watcher(self) -> None:
         try:
@@ -204,11 +247,45 @@ class TranscribingSink(voice_recv.AudioSink):
                 reason,
             )
             return
-        # Dispatch to the asyncio loop (we may be on the receive thread).
+        # Enqueue on the asyncio loop. The per-user consumer task
+        # (created lazily on first utterance) drains the queue
+        # serially, so captions stay in capture order even when one
+        # MT call takes longer than the next one.
         asyncio.run_coroutine_threadsafe(
-            self._process(state.user_ref, pcm, reason, duration_s),
+            self._enqueue(uid, state.user_ref, pcm, reason, duration_s),
             self._loop,
         )
+
+    async def _enqueue(
+        self,
+        uid: int,
+        user: discord.Member | discord.User,
+        pcm48_stereo: bytes,
+        reason: str,
+        duration_s: float,
+    ) -> None:
+        queue = self._user_queues.get(uid)
+        if queue is None:
+            queue = asyncio.Queue()
+            self._user_queues[uid] = queue
+            self._user_consumers[uid] = asyncio.create_task(
+                self._consumer(uid, queue),
+                name=f"sink-consumer-{uid}",
+            )
+        await queue.put((user, pcm48_stereo, reason, duration_s))
+
+    async def _consumer(self, uid: int, queue: asyncio.Queue) -> None:
+        try:
+            while True:
+                user, pcm, reason, duration_s = await queue.get()
+                try:
+                    await self._process(user, pcm, reason, duration_s)
+                except Exception:
+                    log.exception("consumer crashed mid-utterance uid=%s", uid)
+                finally:
+                    queue.task_done()
+        except asyncio.CancelledError:
+            raise
 
     # ---- pipeline ----------------------------------------------------------
 
