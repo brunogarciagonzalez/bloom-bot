@@ -47,16 +47,7 @@ async fn upload(mut payload: web::Payload) -> Result<String> {
         .full(params, &audio_data[..])
         .expect("failed to run model");
 
-    let num_segments = state
-        .full_n_segments()
-        .expect("failed to get number of segments");
-    let mut result = "".to_owned();
-    for i in 0..num_segments {
-        let segment = state
-            .full_get_segment_text(i)
-            .expect("failed to get segment");
-        result = result + &segment;
-    }
+    let result: String = state.as_iter().map(|s| s.to_string()).collect();
 
     Ok(result)
 }

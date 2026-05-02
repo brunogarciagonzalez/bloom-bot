@@ -45,7 +45,7 @@ Don't relitigate v1 scope without reading that file.
 | 0 — Foundation | ✅ DONE | Branch + remote removal; deleted ~750 lines of TTS/LibreTranslate/opusscript/legacy commands; restructured `src/ → bot/src/`, added `mt/`, `voice-recv/` skeletons |
 | 1 — De-risk gate | ✅ PASS (modulo human review) | DAVE receive proven via discord.py + 30-line patch (PASS); Whisper-large-v3-turbo STT meets latency budget (PASS); NLLB CSV ready for native-speaker review |
 | 2 — MT service | ✅ DONE | `mt/` ctranslate2 int8 NLLB-200-distilled-600M behind FastAPI; `POST /translate` + `GET /health`; smoke-verified for spa/ckb/kmr; ~600 ms per short utterance |
-| 3 — STT bump | ⚠️ PARTIAL | `stt/Dockerfile` model URL bumped to `ggml-large-v3-turbo.bin`; image not yet rebuilt; whisper-rs version may need bumping for new ggml format |
+| 3 — STT bump | ✅ CODE COMPLETE (prod perf TBD) | Model bumped to `ggml-large-v3-turbo.bin`; whisper-rs `0.10 → 0.16`; Rust base `1.71 → 1.88`; `stt/src/main.rs` refactored for the 0.16 API (`state.as_iter()`); `linux/amd64` image builds and transcribes correctly. `stt/bench.sh` added. Native-Mac-CPU bench: ~4 s for an 11 s clip; production latency on Hetzner CPX31 is not yet measured (deferred to Phase 6/7). |
 | 4 — Node bot | ⏳ NOT STARTED | Scope: slash commands (`/captions`, `/optout`), Redis state, embed posting, `/transcript` HTTP endpoint |
 | 5 — Receive sidecar | ⏳ NOT STARTED | Productionize the smoke-test script + DAVE-decrypt patch |
 | 6 — Wire end-to-end | depends on 4+5 | |
@@ -103,8 +103,9 @@ detail is in [`09-mvp-implementation-plan.md`](./09-mvp-implementation-plan.md)
 Estimated 2–3 days. **Get the user's goahead before starting** — that
 has been the working style; don't surprise them with a phase kick-off.
 
-Phase 3 (STT image rebuild + whisper-rs bump) is a separate ½-day
-task that can slot in any time; not urgent.
+Phase 3 (STT image rebuild + whisper-rs bump) is done in code; the
+remaining piece is a production-host latency check, which slots into
+Phase 6/7 naturally (you have to deploy to Hetzner to measure anyway).
 
 ## 6. Dev environment setup from scratch
 
@@ -299,7 +300,7 @@ docker compose -f docker-compose.dev.yml up
 ├── voice-recv/                   ← Python receive sidecar (Phase 5)
 │   ├── scratch/smoke_dpy.py      ← Phase 1.1 + DAVE-decrypt patch
 │   └── .env                      ← Secrets; gitignored
-├── stt/                          ← Rust whisper.cpp service (Phase 0: model bumped; Phase 3: rebuild)
+├── stt/                          ← Rust whisper.cpp service (Phase 3: whisper-rs 0.16 + bench.sh)
 ├── scripts/vertical_slice.py     ← Phase 1.4 host pipeline measurement
 ├── documentations/
 │   ├── 00-README.md

@@ -1,4 +1,4 @@
-FROM rust:1.71-slim-bookworm as builder
+FROM rust:1.88-slim-bookworm AS builder
 
 # Update and install necessary dependencies
 RUN apt-get update && \
