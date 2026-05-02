@@ -1,3 +1,18 @@
+# Dev compose — bring up the whole stack locally with one command:
+#
+#   docker compose -f docker-compose.dev.yml up --build
+#
+# First-run notes:
+#   - Builds take a while (~10-15 min cold): stt is built under QEMU
+#     for linux/amd64 because the Phase-3 image hits a GCC arm_neon.h
+#     bug on native arm64; mt downloads the NLLB model + converts it
+#     to ctranslate2 inside the image (~600 MB); bot is fast (pure
+#     Python wheels).
+#   - bot waits for mt to report warm:true (see mt/Dockerfile
+#     HEALTHCHECK) before starting, so the first /captions on after
+#     boot won't drop transcripts on a cold mt.
+#   - Pre-fill voice-recv/.env with BOT_TOKEN before bringing up.
+
 services:
   bot:
     build: ./voice-recv
@@ -9,14 +24,22 @@ services:
       - MT_URL=http://mt:8080
       - HEALTHZ_PORT=9091
     depends_on:
-      - stt
-      - mt
-      - redis
+      stt:
+        condition: service_started
+      mt:
+        condition: service_healthy   # mt's HEALTHCHECK gates on warm:true
+      redis:
+        condition: service_healthy
     ports:
       - 9091:9091
 
   stt:
     build: ./stt
+    # Whisper.cpp inside whisper-rs-sys hits a GCC arm_neon.h bug on
+    # aarch64-linux-gnu. Force amd64 so the container builds via QEMU
+    # on Apple Silicon (native amd64 hosts skip the emulation entirely
+    # and just build natively). Also matches the Hetzner CPX31 prod target.
+    platform: linux/amd64
     restart: always
     ports:
       - 8000:8000
@@ -26,9 +49,17 @@ services:
     restart: always
     ports:
       - 8080:8080
+    # Healthcheck is baked into mt/Dockerfile: it polls /health and
+    # only goes "healthy" once the NLLB model is loaded into memory.
+    # Compose v3 honors this for `condition: service_healthy`.
 
   redis:
     image: redis:alpine
     restart: always
     ports:
       - 6379:6379
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
