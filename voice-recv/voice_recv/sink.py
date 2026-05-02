@@ -23,8 +23,8 @@ from typing import Optional
 import discord
 from discord.ext import voice_recv
 
-from .bot_client import BotClient
 from .pcm import estimate_duration_s, to_wav_16k_mono
+from .pipeline import CaptionsPipeline
 from .stt_client import SttClient
 
 log = logging.getLogger("voice_recv.sink")
@@ -50,7 +50,7 @@ class TranscribingSink(voice_recv.AudioSink):
         *,
         loop: asyncio.AbstractEventLoop,
         stt: SttClient,
-        bot: BotClient,
+        pipeline: CaptionsPipeline,
         guild_id: int,
         voice_channel_id: int,
         packet_gap_ms: int = 200,
@@ -60,7 +60,7 @@ class TranscribingSink(voice_recv.AudioSink):
         super().__init__()
         self._loop = loop
         self._stt = stt
-        self._bot = bot
+        self._pipeline = pipeline
         self._guild_id = guild_id
         self._voice_channel_id = voice_channel_id
         self._packet_gap_s = packet_gap_ms / 1000.0
@@ -189,14 +189,17 @@ class TranscribingSink(voice_recv.AudioSink):
             reason,
             text,
         )
+        # captured_at is surfaced via the per-transcript log line above and
+        # by the pipeline's own log; the in-process pipeline doesn't need
+        # it as a parameter the way the old HTTP /transcript did.
+        del captured_at
 
         try:
-            await self._bot.send_transcript(
+            await self._pipeline.process_transcript(
                 guild_id=self._guild_id,
                 voice_channel_id=self._voice_channel_id,
-                user_id=user.id,
+                user=user,
                 english_text=text,
-                captured_at=captured_at,
             )
         except Exception:
-            log.exception("bot ingest failed uid=%s text=%r", user.id, text)
+            log.exception("pipeline failed uid=%s text=%r", user.id, text)

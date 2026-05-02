@@ -19,8 +19,8 @@ from typing import Optional
 import discord
 from discord.ext import voice_recv
 
-from .bot_client import BotClient
 from .env import Settings
+from .pipeline import CaptionsPipeline
 from .sink import TranscribingSink
 from .stt_client import SttClient
 
@@ -41,12 +41,12 @@ class VoiceManager:
         client: discord.Client,
         settings: Settings,
         stt: SttClient,
-        bot: BotClient,
+        pipeline: CaptionsPipeline,
     ) -> None:
         self._client = client
         self._settings = settings
         self._stt = stt
-        self._bot = bot
+        self._pipeline = pipeline
         self._sessions: dict[int, _Session] = {}
         self._lock = asyncio.Lock()  # serialize join/leave per process
 
@@ -90,7 +90,7 @@ class VoiceManager:
             sink = TranscribingSink(
                 loop=loop,
                 stt=self._stt,
-                bot=self._bot,
+                pipeline=self._pipeline,
                 guild_id=guild_id,
                 voice_channel_id=voice_channel_id,
                 packet_gap_ms=self._settings.PACKET_GAP_MS,
