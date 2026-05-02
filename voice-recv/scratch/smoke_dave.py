@@ -119,11 +119,15 @@ async def on_recording_finished(sink: CountingSink, _channel) -> None:
 @bot.event
 async def on_ready() -> None:
     log.info("logged in as %s (id=%s)", bot.user, bot.user.id)
+    log.info("bot is a member of %d guild(s):", len(bot.guilds))
+    for g in bot.guilds:
+        log.info("  - %s (id=%s, %d channels)", g.name, g.id, len(g.channels))
     guild = bot.get_guild(TEST_GUILD_ID)
     if guild is None:
         log.error(
-            "bot is not a member of guild %s. Did you invite the bot? "
-            "See documentations/ for the invite URL.",
+            "TEST_GUILD_ID=%s not found. Either the bot was invited to a "
+            "different server, or this ID is wrong. Update voice-recv/.env "
+            "with the correct guild ID from the list above.",
             TEST_GUILD_ID,
         )
         await bot.close()
