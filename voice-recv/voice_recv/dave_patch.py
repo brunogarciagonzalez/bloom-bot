@@ -1,0 +1,130 @@
+"""Productionized DAVE-decrypt monkey-patch on discord-ext-voice-recv.
+
+Why this exists: the `discord-ext-voice-recv` 0.5.3a release only does
+transport-layer decryption (XSalsa20 / aead_xchacha20). It does NOT call
+`davey.DaveSession.decrypt()`. So on a DAVE-enforced VC every received
+packet hands DAVE-encrypted bytes to Opus and the decoder returns
+"corrupted stream", which surfaces as "zero PCM frames" downstream.
+
+Empirical proof + the original implementation: `voice-recv/scratch/smoke_dpy.py`
+and `documentations/10-de-risk-results.md` §1.1.
+
+Until upstream fixes this (or we vendor a fork), call `apply()` once at
+startup, before any voice connection is attempted.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+
+import davey
+import discord
+from discord.ext.voice_recv import rtp as voice_rtp
+from discord.ext.voice_recv.reader import AudioReader
+
+log = logging.getLogger("voice_recv.dave_patch")
+
+_LIBOPUS_CANDIDATES = (
+    # Linux (Debian / Ubuntu), the production target.
+    "libopus.so.0",
+    "/usr/lib/x86_64-linux-gnu/libopus.so.0",
+    "/usr/lib/aarch64-linux-gnu/libopus.so.0",
+    # macOS dev (Homebrew).
+    "/opt/homebrew/lib/libopus.0.dylib",
+    "/opt/homebrew/lib/libopus.dylib",
+    "/usr/local/lib/libopus.0.dylib",
+    "/usr/local/lib/libopus.dylib",
+)
+
+
+def _load_opus(explicit_path: str | None = None) -> None:
+    """discord.py does NOT auto-load libopus on macOS. Without explicit
+    load, RTP packets arrive but cannot be decoded -> OpusNotLoaded
+    error in the receive callback."""
+    if discord.opus.is_loaded():
+        return
+
+    candidates = [explicit_path] if explicit_path else []
+    if env_override := os.environ.get("LIBOPUS_PATH"):
+        candidates.append(env_override)
+    candidates.extend(_LIBOPUS_CANDIDATES)
+
+    for path in candidates:
+        if not path:
+            continue
+        try:
+            discord.opus.load_opus(path)
+            log.info("loaded libopus from %s", path)
+            return
+        except (OSError, TypeError) as exc:
+            log.debug("libopus probe %s failed: %s", path, exc)
+
+    raise RuntimeError(
+        "Could not load libopus. Set LIBOPUS_PATH or apt install libopus0."
+    )
+
+
+_orig_callback = AudioReader.callback
+
+
+def _dave_aware_callback(self: AudioReader, packet_data: bytes) -> None:
+    if voice_rtp.is_rtcp(packet_data):
+        return _orig_callback(self, packet_data)
+
+    packet = None
+    try:
+        packet = voice_rtp.decode_rtp(packet_data)
+        packet.decrypted_data = self.decryptor.decrypt_rtp(packet)
+
+        dave_session = getattr(self.voice_client._connection, "dave_session", None)
+        if dave_session is not None and dave_session.ready:
+            uid = self.voice_client._ssrc_to_id.get(packet.ssrc)
+            if uid is not None and not dave_session.can_passthrough(uid):
+                try:
+                    packet.decrypted_data = dave_session.decrypt(
+                        uid, davey.MediaType.audio, packet.decrypted_data
+                    )
+                except Exception:
+                    log.exception(
+                        "DAVE decrypt failed ssrc=%s user=%s", packet.ssrc, uid
+                    )
+                    return
+    except Exception:
+        # Discord's IP-discovery response is 74 bytes with [1] == 0x02; not a
+        # real RTP packet, so silently skip rather than spam-log.
+        if packet_data and len(packet_data) == 74 and packet_data[1] == 0x02:
+            return
+        log.exception("packet decode/decrypt failed")
+        return
+
+    if self.error:
+        self.stop()
+        return
+
+    if packet.ssrc not in self.voice_client._ssrc_to_id:
+        if packet.is_silence():
+            return
+        log.info("received packet for unknown ssrc %s", packet.ssrc)
+
+    self.speaking_timer.notify(packet.ssrc)
+    try:
+        self.packet_router.feed_rtp(packet)
+    except Exception as e:
+        log.exception("router error")
+        self.error = e
+        self.stop()
+
+
+_applied = False
+
+
+def apply(libopus_path: str | None = None) -> None:
+    """Idempotent. Call once before connecting any voice client."""
+    global _applied
+    _load_opus(libopus_path)
+    if _applied:
+        return
+    AudioReader.callback = _dave_aware_callback
+    _applied = True
+    log.info("DAVE-aware AudioReader.callback installed")
