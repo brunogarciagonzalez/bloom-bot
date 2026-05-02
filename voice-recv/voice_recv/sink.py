@@ -44,6 +44,60 @@ class _Pending:
 _MIN_UTTERANCE_S = 0.30
 
 
+# Whisper hallucinates these phrases when fed near-silence (background
+# noise, breathing, room tone) — they're high-frequency tail-of-clip
+# phrases from YouTube training data. Drop them before they reach MT.
+# Match is case-insensitive after stripping punctuation + whitespace.
+# Add to this set if you spot a new one in the wild.
+_HALLUCINATION_PHRASES: frozenset[str] = frozenset(
+    {
+        "thank you",
+        "thanks",
+        "thanks for watching",
+        "thank you for watching",
+        "thanks for listening",
+        "thank you for listening",
+        "thank you so much for watching",
+        "subscribe",
+        "please subscribe",
+        "like and subscribe",
+        "see you next time",
+        "see you in the next video",
+        "bye",
+        "bye bye",
+        "byebye",
+        "goodbye",
+        "good bye",
+        "music",
+        "applause",
+        "laughter",
+        "silence",
+        "blank audio",
+        "you",
+        "okay",
+        "ok",
+        "uh",
+        "um",
+        "hmm",
+        "mm",
+        "mhm",
+    }
+)
+
+
+def _is_likely_hallucination(text: str) -> bool:
+    """True if `text` looks like a whisper silence-hallucination."""
+    # Normalize: lowercase, strip leading/trailing whitespace + punctuation,
+    # collapse internal whitespace.
+    import re
+
+    normalized = re.sub(r"[^\w\s]", "", text.lower()).strip()
+    normalized = re.sub(r"\s+", " ", normalized)
+    if not normalized:
+        return True  # empty / pure punctuation
+    return normalized in _HALLUCINATION_PHRASES
+
+
 class TranscribingSink(voice_recv.AudioSink):
     def __init__(
         self,
@@ -180,6 +234,16 @@ class TranscribingSink(voice_recv.AudioSink):
 
         if not text or text.strip() in {"", "[BLANK_AUDIO]", "(silence)"}:
             log.debug("stt returned empty for uid=%s dur=%.2fs", user.id, duration_s)
+            return
+
+        if _is_likely_hallucination(text):
+            log.info(
+                "drop hallucination uid=%s dur=%.2fs reason=%s text=%r",
+                user.id,
+                duration_s,
+                reason,
+                text,
+            )
             return
 
         log.info(

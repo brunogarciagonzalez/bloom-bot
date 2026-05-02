@@ -69,6 +69,19 @@ async fn upload(mut payload: web::Payload) -> Result<String> {
     // proper nouns + religious terms that whisper would otherwise
     // mishear or normalize away.
     params.set_initial_prompt(INITIAL_PROMPT.as_str());
+    // Aggressively suppress whisper's silence-hallucination failure
+    // mode. The default no_speech_thold (0.6) is too permissive for
+    // VC audio where users frequently send short bursts followed by
+    // breathing / room tone — whisper falls back on common YouTube
+    // training-set phrases ("Thank you.", "Thanks for watching.",
+    // ".") when it can't lock onto speech. 0.8 raises the bar so
+    // segments are dropped earlier as no-speech rather than producing
+    // garbage transcripts. The bot also has a hallucination
+    // blocklist as a second-line defense in voice_recv/sink.py.
+    params.set_no_speech_thold(0.8);
+    // Reject low-confidence single tokens that would otherwise sneak
+    // past the no-speech threshold — same hallucination class.
+    params.set_logprob_thold(-1.0);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
