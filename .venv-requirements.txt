@@ -1,0 +1,9 @@
+# Phase 1 scratch script deps. Regenerate the venv via:
+#   python3 -m venv .venv && .venv/bin/pip install -r .venv-requirements.txt
+py-cord>=2.6,<3
+torch>=2.4
+transformers>=4.45
+sentencepiece>=0.2
+python-dotenv>=1.0
+requests>=2.32
+PyNaCl>=1.5
