@@ -6,20 +6,24 @@ This is the build plan for the scope locked in [`08-scope-lock-in.md`](./08-scop
 
 Effort scale: `XS = <½ day`, `S = ½–1 day`, `M = 2–3 days`, `L = ~1 week`.
 
-## Phase map
+## Phase map (with current status)
 
 ```
-Phase 0 — Foundation                       (½ day)
-Phase 1 — De-risk (GO/NO-GO gate)          (2 days)
-Phase 2 — MT service (NLLB-200)            (2 days)
-Phase 3 — STT bump (large-v3-turbo)        (½ day)
-Phase 4 — Node bot skeleton                (2–3 days)
+Phase 0 — Foundation                       (½ day)         ✅ DONE
+Phase 1 — De-risk (GO/NO-GO gate)          (2 days)        ✅ PASS (modulo human review)
+Phase 2 — MT service (NLLB-200)            (2 days)        ✅ DONE
+Phase 3 — STT bump (large-v3-turbo)        (½ day)         ⚠️  partial (model URL bumped; image not yet rebuilt)
+Phase 4 — Node bot skeleton                (2–3 days)      ⏳ next
 Phase 5 — Python receive sidecar           (2–3 days)
 Phase 6 — End-to-end wire-up               (1 day)
 Phase 7 — Polish & ship                    (2 days)
 ─────────────────────────────────────────────────
                                   ~12–13 days
 ```
+
+Empirical status of each phase, with commits + file references, is
+maintained in [`11-handoff.md`](./11-handoff.md) §3. This file is the
+**plan**; that file is the **state**.
 
 Add a 25% buffer for unknowns: **3–4 weeks of focused engineering** to a shipped v1.
 
@@ -29,7 +33,11 @@ Phases 2 and 3 (MT service, STT bump) can run in parallel with Phase 4 (Node bot
 
 ---
 
-## Phase 0 — Foundation (~½ day)
+## Phase 0 — Foundation (~½ day) — ✅ DONE
+
+> **Done 2026-05-01.** Commits: `6c5954e`, `2893362`, `b144b47`, `7524584`.
+> Working tree clean on `vc-captions-mvp`; `pnpm install --frozen-lockfile`
+> in `bot/` succeeds; `stt/` source intact.
 
 **Goal**: Clean slate on a new branch, with the existing parts we're keeping clearly identified and the parts we're dropping deleted. This phase is mechanical; it gets the working tree into a state where every file that exists is one we intend to keep.
 
@@ -93,11 +101,29 @@ This is just file moves; no behavior change. A single commit per move keeps hist
 
 ---
 
-## Phase 1 — De-risk (~2 days, GO/NO-GO)
+## Phase 1 — De-risk (~2 days, GO/NO-GO) — ✅ PASS (modulo human review)
+
+> **Done 2026-05-02.** Commits: `db4cef8`, `70b02f9`, `761abc7`, `024d404`,
+> `313f06e`, `3687328`. Full results documented in
+> [`10-de-risk-results.md`](./10-de-risk-results.md).
+>
+> - **1.1 DAVE**: PASS via discord.py 2.7.1 + voice-recv + a 30-line
+>   monkey-patch wiring `davey.DaveSession.decrypt()` into the receive
+>   pipeline. py-cord ruled out (no DAVE in source).
+> - **1.2 NLLB Kurdish quality**: CSV produced at
+>   `mt/scratch/output/spot_check.csv`. Awaiting native-speaker review;
+>   non-blocking.
+> - **1.3 STT smoke**: PASS — 1.2 s warm inference, 1.85 GB RAM on
+>   Mac/Metal for whisper-large-v3-turbo on a 10-s clip.
+> - **1.4 Vertical slice**: literal FAIL on Mac (test-harness
+>   artifacts), projected PASS in production for typical utterances.
 
 This phase produces three small artifacts whose only purpose is to confirm the architecture works on real Discord and real audio. Each is a throwaway script — none of this code ships. The output is a yes/no answer per artifact, and the project commits to a delivery date only after all three are yes.
 
-### 1.1 DAVE proof-of-receive in py-cord — `S`
+### 1.1 DAVE proof-of-receive — `S`
+
+> _Originally specced against py-cord; see `10-de-risk-results.md` §1.1
+> for why we ended up on discord.py + a DAVE-decrypt patch instead._
 
 Stand up a ~100-line Python script using `py-cord 2.6+` with the `voice_recv` extension. Log in with a test bot token, join a real (non-stage) voice channel in a guild that has DAVE enforcement on, subscribe to a single speaker, and log decoded PCM frame counts and a per-utterance summary (start ts, end ts, byte count, brief energy stat).
 
@@ -138,7 +164,20 @@ Wire 1.1 + 1.3 + 1.2 manually (no UI, no Discord posting): a Python script that 
 
 ---
 
-## Phase 2 — MT service (NLLB-200) (~2 days)
+## Phase 2 — MT service (NLLB-200) (~2 days) — ✅ DONE
+
+> **Done 2026-05-02.** Commit: `884c69f`. Service lives at `mt/`;
+> runbook in `mt/README.md`. Local smoke verified: `/health` warms in
+> ~10 s; `mt/test.sh` returns plausible Spanish/Sorani/Kurmanji
+> translations (matches Phase 1.2 spot-check exactly). Per-translation
+> latency on Mac CPU: ~600 ms short utterance, ~1.5 s long sentence —
+> 5–7× faster than vanilla HF transformers.
+>
+> Deviation from spec below: source/target token order in NLLB requires
+> `target_prefix=[[code]]` then dropping the first output token at
+> decode time. Captured in `mt/server.py`. The "split long inputs at
+> sentence boundaries" item (§2.3) is deferred — bot-side utterances
+> rarely exceed 256 tokens.
 
 A standalone HTTP service that the Node bot calls. Self-contained — can be developed in isolation while Phase 4 progresses on the Node side.
 
@@ -187,11 +226,22 @@ A `mt/test.sh` that curls `/translate` for each launch language with a represent
 
 ---
 
-## Phase 3 — STT bump (~½ day)
+## Phase 3 — STT bump (~½ day) — ⚠️ PARTIAL
+
+> **Status 2026-05-02.** Step 3.1 done in commit `db4cef8`
+> (`stt/Dockerfile` model URL → `ggml-large-v3-turbo.bin`). Steps 3.2,
+> 3.3, 3.4 not yet done — image not yet rebuilt. `whisper-rs 0.10.0`
+> from the original Cargo.toml may not support the v3-turbo ggml
+> format; verify before declaring done.
+>
+> Phase 1.3 used `whisper-cli` (Homebrew) for the latency smoke test
+> rather than the Rust service, so the production-equivalent
+> measurement is deferred to Phase 6/7 when the image is rebuilt and
+> deployed.
 
 The existing `stt/` Rust service is structurally fine. The work is bumping the model and the toolchain.
 
-### 3.1 Model bump — `XS`
+### 3.1 Model bump — `XS` ✅
 
 In `stt/Dockerfile`, change the `ggml-small.bin` download URL to `ggml-large-v3-turbo.bin`. Verify the host has ~2 GB RAM available for the resident model.
 
@@ -333,6 +383,25 @@ A `BOT_MOCK_PIPELINE=1` env that fakes STT and MT responses so the bot can be ex
 
 The piece that makes DAVE-protected audio reach the pipeline. Owns one Discord bot login (separate from the Node bot's? — see §5.1), receives audio, segments it into utterances, ships transcripts.
 
+> **Stack revised after Phase 1.1.** Original spec named py-cord;
+> empirically py-cord 2.7.2 has no DAVE support and the connection
+> fails with WS code 4017. The validated stack is:
+>
+> - `discord.py >= 2.7` (DAVE/MLS handshake at the gateway)
+> - `davey >= 0.1.5` (bundled by discord.py; provides
+>   `DaveSession.decrypt`)
+> - `discord-ext-voice-recv` from
+>   `git+https://github.com/imayhaveborkedit/discord-ext-voice-recv.git`
+>   (RTP receive + transport decrypt)
+> - **A ~30-line monkey-patch** wiring `DaveSession.decrypt` into
+>   voice-recv's `AudioReader.callback` — see
+>   `voice-recv/scratch/smoke_dpy.py` for the proven implementation.
+>
+> Phase 5 productionizes that scratch script. Either vendor a patched
+> copy of `discord-ext-voice-recv` inside `voice-recv/` (recommended —
+> explicit, no monkey-patching at runtime, easier to maintain), or
+> upstream a PR (parallel work, doesn't block v1).
+
 ### 5.1 Bot identity decision — `XS`
 
 A bot token can have only one gateway connection. The Node bot already holds a gateway connection for slash commands. So the sidecar needs **its own bot token, registered as a separate Discord application**: `LiveTranslator-Voice`. This bot is invited to guilds with `Connect` and `Speak` permissions only — no slash commands. Its sole job is voice receive.
@@ -343,7 +412,14 @@ The `/captions on` flow becomes: Node bot stores active state → Node bot RPCs 
 
 ### 5.2 Bootstrap — `S`
 
-`voice-recv/main.py` using `py-cord 2.6+` and `discord-ext-voice-recv`. Single bot. Hono-equivalent HTTP server (FastAPI) on `9090` for receiving join/leave commands from the Node bot.
+`voice-recv/main.py` using `discord.py 2.7+` plus the patched
+`discord-ext-voice-recv`. Single bot. FastAPI HTTP server on `9090`
+for receiving join/leave commands from the Node bot.
+
+Must call `discord.opus.load_opus(...)` at startup (Linux:
+`libopus.so.0`; macOS: `/opt/homebrew/lib/libopus.0.dylib`). discord.py
+does NOT auto-load. The `voice-recv/Dockerfile` should `apt install
+libopus0`.
 
 ### 5.3 RPC endpoints — `XS`
 
@@ -357,7 +433,9 @@ HMAC-authenticated using `SIDECAR_SHARED_SECRET`. The bot tracks at most one act
 
 ### 5.4 Receive + utterance segmentation — `M`
 
-`py-cord`'s `voice_recv` provides per-user PCM streams. For each user:
+The (patched) `voice_recv` provides per-user PCM frames via a
+custom `AudioSink` subclass (see `CountingSink` in `smoke_dpy.py`
+for the working pattern). For each user:
 - Buffer 16 kHz mono PCM frames.
 - Detect end-of-utterance: 700 ms of silence (RMS energy below threshold). This matches Phase 2.7 of `05-implementation-plan.md` — the existing 100 ms threshold is too aggressive; 700 ms gives whisper better segments.
 - On end-of-utterance, encode to 16 kHz mono WAV in memory.
@@ -382,11 +460,14 @@ POST the English text + metadata to `BOT_INGEST_URL/transcript` with HMAC auth. 
 
 ### 5.7 Reconnect / resilience — `S`
 
-py-cord handles gateway reconnects natively. For voice: on disconnect, attempt rejoin up to 5 times with backoff, then give up and emit a "captions interrupted" log. The Node bot's `/health` polling (Phase 7) surfaces this.
+discord.py handles gateway reconnects natively. For voice: on disconnect, attempt rejoin up to 5 times with backoff, then give up and emit a "captions interrupted" log. The Node bot's `/health` polling (Phase 7) surfaces this.
 
 ### 5.8 Containerize — `XS`
 
-`voice-recv/Dockerfile` based on `python:3.12-slim` plus the Opus and FFmpeg system deps py-cord needs.
+`voice-recv/Dockerfile` based on `python:3.12-slim` plus
+`apt install libopus0 ffmpeg` for the voice stack. Install
+discord.py + PyNaCl + the vendored / patched discord-ext-voice-recv +
+fastapi + uvicorn.
 
 ### Phase 5 done when
 

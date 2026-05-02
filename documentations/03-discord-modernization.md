@@ -4,6 +4,16 @@ This file is about Goal 1: making the bot run reliably on Discord as it exists i
 
 The headline finding is one item: **DAVE**. Everything else is routine version drift.
 
+> **Update 2026-05-02 — Phase 1.1 results:** the working-stack
+> recommendation in this section (Option B with py-cord) was wrong.
+> py-cord 2.7.2 has no DAVE implementation; the Python answer is
+> discord.py 2.7.1 + the bundled `davey` package +
+> `discord-ext-voice-recv` + a 30-line monkey-patch wiring DAVE
+> decryption into the receive pipeline. Empirically validated; see
+> [`10-de-risk-results.md`](./10-de-risk-results.md) §1.1. The
+> rest of this file (gateway/REST/permissions analysis) is still
+> current.
+
 ## 1. DAVE / E2EE — the single non-negotiable blocker
 
 ### What it is

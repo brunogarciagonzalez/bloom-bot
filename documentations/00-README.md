@@ -1,36 +1,68 @@
-# Discord Live Translator — Modernization & Kurdish Output Study
+# Discord Live Translator — vc-captions-mvp branch
 
 > _"In the name of God, Most Gracious, Most Merciful."_
 
-This folder is a deep, opinionated study of the `discord-live-translator` repository as of **2026-04-30**. It exists to answer two questions:
+This folder is the documentation for the **`vc-captions-mvp`** branch of
+the `discord-live-translator` repo — a fork-and-gut rebuild that turns
+the original "voice translate-and-speak-back" bot into a **realtime text
+captions** product. As of 2026-05-02, three of seven build phases are
+complete on this branch.
 
-1. **What is the lift to bring the bot back to life on the current Discord platform?** (everything from API/gateway/voice stack to the DAVE end-to-end-encryption mandate that landed on 2026-03-02)
-2. **What is the lift to make the bot emit realtime Kurdish text into a Discord text channel while people speak English in voice?**
+The original goal of this study was to answer two questions:
 
-The current `main` branch ships a working translate-and-speak-back pipeline for 5 European languages. Neither of the goals above is supported today, and one of them (Discord modernization) is not just a nice-to-have — the bot's audio-receive path is **silently broken** on most Discord guilds right now because of DAVE.
+1. **What is the lift to bring the bot back to life on the current
+   Discord platform?** (DAVE end-to-end-encryption mandate of 2026-03-02)
+2. **What is the lift to make the bot emit realtime Kurdish text into a
+   Discord text channel while people speak English in voice?**
 
-## How to read these docs
+Both questions have been answered empirically; the answers are below
+and in [`10-de-risk-results.md`](./10-de-risk-results.md).
 
-The files are numbered and meant to be read in order, but each one is also self-contained.
+---
+
+## Where to start
+
+**If you have 5 minutes:** read [`11-handoff.md`](./11-handoff.md) §3 and §5.
+
+**If you have 30 minutes:** in order — `11`, `08`, `10`, `09 §Phase 4`,
+then `git log --oneline main..HEAD` for what's been done.
+
+**If you're auditing a decision:** the file table below tells you which
+doc owns which question.
 
 | File | What it covers |
 |------|----------------|
-| [`01-architecture.md`](./01-architecture.md) | Full as-built map of the system: every service, every file, every data path, with line-level references. |
-| [`02-current-state-audit.md`](./02-current-state-audit.md) | Health check of the codebase as it stands: dependency ages, dead code, latent bugs, broken assumptions. |
-| [`03-discord-modernization.md`](./03-discord-modernization.md) | What changed in Discord between the bot's last build and 2026-04, what breaks, and what to do about each item. **Includes the DAVE / E2EE blocker.** |
-| [`04-kurdish-output-design.md`](./04-kurdish-output-design.md) | Concrete design for English-voice → Kurdish-text. Covers script choice (Sorani/Arabic vs. Kurmanji/Latin), MT model selection, latency budget, and how the output should appear in Discord. |
-| [`05-implementation-plan.md`](./05-implementation-plan.md) | Phased, task-by-task implementation plan with effort estimates, dependencies, acceptance criteria, and a critical path. |
-| [`06-infra-and-cost.md`](./06-infra-and-cost.md) | What it costs to run the modernized bot — self-hosted vs. managed, GPU vs. CPU, cloud APIs vs. open-source models, plus a sizing exercise. |
-| [`07-risks-and-open-questions.md`](./07-risks-and-open-questions.md) | What can still go wrong, what is unknown, and what we should validate with a proof-of-concept before committing. |
-| [`08-scope-lock-in.md`](./08-scope-lock-in.md) | **Decisions made after the audit.** What v1 actually is, what's deferred, what's dropped, and the answers to all the open questions from `07`. **Read this before writing code.** |
-| [`09-mvp-implementation-plan.md`](./09-mvp-implementation-plan.md) | The build plan for the locked-in scope: phased, ordered for shipping, with effort estimates and a GO/NO-GO gate. Supersedes `05` for current scope. |
+| [`01-architecture.md`](./01-architecture.md) | Original codebase as-built map (pre-rewrite). |
+| [`02-current-state-audit.md`](./02-current-state-audit.md) | Original codebase health check (pre-rewrite). |
+| [`03-discord-modernization.md`](./03-discord-modernization.md) | Discord-side changes (DAVE, etc.) — speculation; superseded for the receive path by `10`. |
+| [`04-kurdish-output-design.md`](./04-kurdish-output-design.md) | Caption rendering design: script choice, RTL handling, latency budget, embed shape. |
+| [`05-implementation-plan.md`](./05-implementation-plan.md) | Original phased plan from the audit. **Superseded by `09` for current scope.** |
+| [`06-infra-and-cost.md`](./06-infra-and-cost.md) | Cost / sizing — VPS shapes, model RAM, cloud-API cost models. |
+| [`07-risks-and-open-questions.md`](./07-risks-and-open-questions.md) | Risk register. Open questions resolved in `08`. |
+| [`08-scope-lock-in.md`](./08-scope-lock-in.md) | **Authoritative v1 scope.** Read before writing code. |
+| [`09-mvp-implementation-plan.md`](./09-mvp-implementation-plan.md) | **Authoritative build plan.** Phase status banners reflect what's actually been built. |
+| [`10-de-risk-results.md`](./10-de-risk-results.md) | Phase 1 empirical findings — what's actually true about the libraries / latency / quality. |
+| [`11-handoff.md`](./11-handoff.md) | **Read this first.** Current state, dev environment setup from scratch, key gotchas, what to do next. |
 
-## TL;DR
+## TL;DR (current as of 2026-05-02)
 
-- The repo is a **3-process Docker stack**: Node bot ⇄ Rust whisper.cpp STT ⇄ Python LibreTranslate ⇄ Python Coqui TTS (TTS lives inside the bot container and is invoked via `execa python3`).
-- The `discord.js` and `@discordjs/voice` versions are ~16 months old and the Whisper STT runs `whisper-small`. None of these are individually fatal — the fatal one is **DAVE**.
-- **DAVE (Discord A/V E2E Encryption) is mandatory on all non-stage voice channels as of 2026-03-02.** Even the latest `@discordjs/voice` 0.19.2 has confirmed bugs on the receive path under DAVE — bots reconnect-loop and `speaking` events never fire ([discord.js #11419](https://github.com/discordjs/discord.js/issues/11419)). Fixing this is **the** blocker. There is no production-ready Node-side fix today; the practical answers are (a) wait for/contribute the upstream fix, (b) port the audio-receive layer to a Python wrapper (py-cord / discord-ext-voice-recv) that works under DAVE, or (c) move to Stage channels (which are exempt from the E2EE mandate).
-- For the **Kurdish output goal**, the existing pipeline is _almost_ correctly shaped: Whisper is already configured with `set_translate(true)` and `set_language("en")`, which means it produces English text from any input. We need to (1) replace LibreTranslate with an MT engine that supports Kurdish (NLLB-200 is the obvious pick — it ships both `ckb_Arab` and `kmr_Latn` natively), (2) bypass the entire TTS stack and instead post the translated text into a Discord text channel via a new processor, (3) add Kurdish to the language registry and `/start` choices, and (4) decide on Sorani vs. Kurmanji default (recommend Sorani / `ckb_Arab` for the larger speaker population, with `kmr_Latn` as a second option).
-- Total lift, conservatively, is **2–4 engineer-weeks** assuming the DAVE blocker is resolved by either an upstream fix or by porting the receive layer to Python; **6–10 weeks** if we have to build/maintain our own DAVE receive implementation.
-
-The rest of this folder spells out _why_ each of these statements is true.
+- **Branch**: `vc-captions-mvp`. Remote removed. `main` is the frozen
+  upstream snapshot.
+- **Product**: text captions for one VC at a time → one configured text
+  channel; activator picks target language. v1 launches Spanish,
+  Sorani Kurdish, Kurmanji Kurdish.
+- **Architecture**: 5 services in docker-compose — `bot/` (Node, Phase 4),
+  `voice-recv/` (Python, Phase 5), `stt/` (Rust whisper.cpp, exists),
+  `mt/` (Python NLLB-200 + ctranslate2 int8, **DONE**), `redis`.
+- **Stack pivot from py-cord to discord.py.** Per Phase 1.1 results,
+  py-cord 2.7.2 cannot complete a DAVE handshake (close 4017). The
+  validated stack is discord.py 2.7.1 + the bundled `davey` package +
+  `discord-ext-voice-recv` + a 30-line monkey-patch wiring DAVE
+  decrypt into the receive pipeline. See `10` §1.1.
+- **Phase status**: 0 ✅, 1 ✅ (PASS modulo human review), 2 ✅, 3 ⚠️
+  partial, 4–7 not started.
+- **Outstanding human-pole task**: native-speaker reviewer rates
+  `mt/scratch/output/spot_check.csv` to lock the production NLLB
+  model size (600M = €13/mo VPS, 1.3B = €25/mo).
+- **Total lift remaining**: roughly 8 working days of focused work
+  through Phases 3 + 4 + 5 + 6 + 7 if Kurdish review goes cleanly.
