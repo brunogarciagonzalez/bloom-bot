@@ -35,9 +35,11 @@ ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 EXPOSE 9090
 
-# Non-root for runtime; create the user lazily so the COPYs above
-# don't have to chown everything.
-RUN useradd --no-create-home --shell /sbin/nologin --uid 10001 voice
-USER voice
+# Non-root for runtime. python:3.12-slim ships a system group called
+# `voice` (standard /dev/snd group), so use --gid to add the user to
+# the existing group instead of letting useradd try to create a
+# same-named group and fail with exit 9.
+RUN useradd --no-create-home --shell /sbin/nologin --uid 10001 --gid voice botuser
+USER botuser
 
 CMD ["python", "-m", "voice_recv"]
