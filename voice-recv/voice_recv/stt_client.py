@@ -17,7 +17,14 @@ log = logging.getLogger("voice_recv.stt")
 
 
 class SttClient:
-    def __init__(self, base_url: str, timeout_s: float = 30.0) -> None:
+    def __init__(self, base_url: str, timeout_s: float = 90.0) -> None:
+        # 90 s default. Under QEMU emulation (Apple Silicon dev box
+        # running an amd64 stt image), Phase 3 measured ~70 s for an
+        # 11 s clip; the first few requests on each worker also pay
+        # a model-load cost. 90 s covers the cold-load case without
+        # being so large that a genuinely-stuck stt blocks the bot
+        # forever. Production (native amd64) sees <5 s per clip and
+        # never trips this ceiling.
         self._base = str(base_url).rstrip("/")
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_s))
 
