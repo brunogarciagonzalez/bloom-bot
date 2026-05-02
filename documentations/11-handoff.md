@@ -47,7 +47,7 @@ Don't relitigate v1 scope without reading that file.
 | 1 — De-risk gate | ✅ PASS (modulo human review) | DAVE receive proven via discord.py + 30-line patch (PASS); Whisper-large-v3-turbo STT meets latency budget (PASS); NLLB CSV ready for native-speaker review |
 | 2 — MT service | ✅ DONE | `mt/` ctranslate2 int8 NLLB-200-distilled-600M behind FastAPI; `POST /translate` + `GET /health`; smoke-verified for spa/ckb/kmr; ~600 ms per short utterance |
 | 3 — STT bump | ✅ CODE COMPLETE (prod perf TBD) | Model bumped to `ggml-large-v3-turbo.bin`; whisper-rs `0.10 → 0.16`; Rust base `1.71 → 1.88`; `stt/src/main.rs` refactored for the 0.16 API (`state.as_iter()`); `linux/amd64` image builds and transcribes correctly. `stt/bench.sh` added. Native-Mac-CPU bench: ~4 s for an 11 s clip; production latency on Hetzner CPX31 is not yet measured (deferred to Phase 6/7). |
-| 4 — Node bot | ⏳ NOT STARTED | Scope: slash commands (`/captions`, `/optout`), Redis state, embed posting, `/transcript` HTTP endpoint |
+| 4 — Node bot | ✅ DONE (pending live-Discord smoke) | discord.js 14.26 + fastify 5 + ioredis + zod + pino. Four slash commands (`/captions setup/on/off/status`), Stop button on activation marker, public audit log lines, hot-switch language same-VC, reject different-VC, auto-stop on empty VC, 19h TTL on `captions:active`. `POST /transcript` HMAC-verified, MT round-trip + embed render with RTL handling. `BOT_MOCK_PIPELINE=1` fakes outbound STT/MT for offline iteration. `pnpm build` + `pnpm typecheck` clean; bot boots, `/healthz` returns ok, bad-HMAC rejected. Five commits, top is `…`. |
 | 5 — Receive sidecar | ⏳ NOT STARTED | Productionize the smoke-test script + DAVE-decrypt patch |
 | 6 — Wire end-to-end | depends on 4+5 | |
 | 7 — Polish & ship | | |
@@ -87,22 +87,30 @@ which library "should" work.
 
 ## 5. What you do next
 
-**The next phase to start is Phase 4 (Node bot skeleton).** Plan
+**The next phase to start is Phase 5 (Python receive sidecar).** Plan
 detail is in [`09-mvp-implementation-plan.md`](./09-mvp-implementation-plan.md)
-§ Phase 4. In one paragraph:
+§ Phase 5. In one paragraph:
 
-> Fresh `bot/package.json` with discord.js 14.26.x and the v10
-> API types. Rewrite `bot/src/app.ts`, `interactions.ts`, `env.ts`,
-> and `languages.ts` for the new scope. Add `bot/src/commands/captions.ts`
-> (subcommands setup/on/off/status), `bot/src/commands/optout.ts`.
-> Add `bot/src/storage/captions.ts` (Redis wrapper). Add
-> `bot/src/render/postCaption.ts` (embed builder with RTL handling).
-> Add a Fastify or Hono HTTP server inside the bot that exposes
-> `POST /transcript` for the sidecar to push transcripts to.
-> v10 deploy script. Mock-mode env for offline iteration.
+> Productionize `voice-recv/scratch/smoke_dpy.py` into a long-running
+> service. Owns the second Discord bot identity (or the same one — see
+> §5.1), receives DAVE-protected audio, segments into utterances using
+> packet-gap detection + an ~8 s hard cutoff (per the §5.4 lock), POSTs
+> WAVs to `STT_URL`, then POSTs the resulting English transcripts to
+> the bot's `POST /transcript` endpoint with HMAC signed by
+> `SIDECAR_SHARED_SECRET`. Implements `POST /voice/join` and
+> `POST /voice/leave` for the bot to call.
 
-Estimated 2–3 days. **Get the user's goahead before starting** — that
-has been the working style; don't surprise them with a phase kick-off.
+Estimated 2–3 days. **Get the user's goahead before starting.**
+
+**Before kicking off Phase 5, the user should live-smoke Phase 4** in
+WikiSubmission: fill `bot/.env` with real BOT_TOKEN + CLIENT_ID +
+SIDECAR_SHARED_SECRET, run `pnpm --filter ./bot deploy-commands -- --guild=<id>`,
+then `pnpm --filter ./bot dev` with `BOT_MOCK_PIPELINE=1`, run
+`/captions setup #channel` and `/captions on target:spanish` and verify
+the activation marker + Stop button render correctly. Without the
+sidecar, captions won't actually fire, but the command surface +
+embed renderer can be exercised by `curl`-ing `POST /transcript` with
+fake English text and a valid HMAC.
 
 Phase 3 (STT image rebuild + whisper-rs bump) is done in code; the
 remaining piece is a production-host latency check, which slots into

@@ -302,9 +302,18 @@ toolchain works.
 
 ---
 
-## Phase 4 — Node bot skeleton (~2–3 days)
+## Phase 4 — Node bot skeleton (~2–3 days) — ✅ DONE (pending live-Discord smoke)
 
-The orchestrator. Owns slash commands, settings storage, opt-out, the `/transcript` ingestion endpoint, and Discord channel posting.
+> **Status 2026-05-02.** Five chunks landed in commits `0a249f9`,
+> `8f...` (chunk 2), `…` (chunk 3), `9190e61` (chunk 4), and chunk 5
+> (this commit). All four slash commands implemented per the spec lock
+> in §4.5 below. `pnpm typecheck` clean, `pnpm build` clean, headless
+> smoke confirmed: bot boots, Fastify `/healthz` returns `{ok:true}`,
+> `POST /transcript` rejects bad HMAC with 401. Live-Discord
+> verification of the four done-when bullets requires real BOT_TOKEN +
+> CLIENT_ID and is the user's hands-on step before Phase 5.
+
+The orchestrator. Owns slash commands, settings storage, the `/transcript` ingestion endpoint, and Discord channel posting.
 
 ### 4.1 Fresh `bot/package.json` — `XS`
 
