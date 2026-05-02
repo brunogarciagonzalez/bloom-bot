@@ -12,10 +12,21 @@ If you only read one document in this folder before writing code, it should be t
 > posture", §10 row 6, etc.) are **not** being built in v1. The deploy
 > target is a single close-knit private guild (WikiSubmission); per-user
 > privacy gating is unnecessary there. The data model and pipeline are
-> additive — re-introducing opt-out later requires only a new Redis SET
-> + a check in the bot's `/transcript` handler + the sidecar's
-> pre-STT filter, with no schema changes. See `09 §4.4–4.5` for the
-> v1-locked spec.
+> additive — re-introducing opt-out later is one Redis SET + one check
+> in the in-process pipeline, no schema changes.
+
+> **2026-05-02 deviation: single Python bot, not Node + Python.** The
+> §6 / §7 architecture below describes a Node orchestrator (slash
+> commands) plus a Python sidecar (voice receive) talking over loopback
+> HTTP. Both were implemented (Phase 4 in TypeScript, Phase 5 in
+> Python), then thrown out and re-implemented as a single Python
+> process living in `voice-recv/voice_recv/`. The motivation was the
+> "two bots in the VC member list" UX cost vs. the rework cost — the
+> user picked one-bot. Discord's "one gateway connection per token"
+> constraint is satisfied because the gateway client and the voice
+> receive both run in the same process. The §10 row 1 "two bot
+> identities" decision is reversed. See `09 §Phase 5` for the unified
+> spec.
 
 ---
 

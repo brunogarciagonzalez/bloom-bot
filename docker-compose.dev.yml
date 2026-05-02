@@ -1,18 +1,19 @@
-version: '3.10'
-
 services:
   bot:
-    build: ./bot
+    build: ./voice-recv
     restart: always
-    env_file: .env
+    env_file: voice-recv/.env
     environment:
       - REDIS_URL=redis://redis:6379
       - STT_URL=http://stt:8000
       - MT_URL=http://mt:8080
+      - HEALTHZ_PORT=9091
     depends_on:
       - stt
       - mt
       - redis
+    ports:
+      - 9091:9091
 
   stt:
     build: ./stt

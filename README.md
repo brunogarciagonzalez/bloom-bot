@@ -24,8 +24,7 @@ sidecar, and emits text captions instead of synthesized speech.
 | 1 De-risk gate (DAVE / NLLB / STT) | ✅ pass (modulo Kurdish reviewer) |
 | 2 MT service (NLLB-200 + ctranslate2) | ✅ done |
 | 3 STT bump (whisper-large-v3-turbo) | ✅ code complete (prod perf TBD) |
-| 4 Node bot skeleton | ✅ code complete (pending live smoke) |
-| 5 Python receive sidecar | ✅ code complete (pending live smoke) |
+| 4 + 5 Unified Python bot (commands + voice receive + pipeline) | ✅ code complete (pending live smoke) |
 | 6 End-to-end wire-up | |
 | 7 Polish & ship | |
 
@@ -34,34 +33,30 @@ The `documentations/` folder is the canonical record. Read
 
 ## Architecture
 
-Five containers in docker-compose:
+Four containers in docker-compose:
 
 ```
-                     ┌──────────────────────────┐
-   slash commands ──▶│  bot   (Node, Phase 4)   │── posts ─▶ Discord text channel
-                     │  /captions               │
-                     └─────┬──────────▲─────────┘
-        join/leave RPC ↓             ↑ POST /transcript
-                     ┌─────────────────────────┐
-   voice (DAVE) ────▶│  voice-recv (Python)    │── decoded WAV ──▶ stt
-                     │  discord.py + voice_recv│
-                     │  + DAVE decrypt patch   │
-                     └─────────────────────────┘
-                                 ▲
-                     ┌──────────────────────────┐
-                     │  stt (Rust whisper.cpp)  │── English text ──▶ bot ──▶ mt
-                     │  large-v3-turbo          │
-                     └──────────────────────────┘
-
-                     ┌──────────────────────────┐
-                     │  mt (Python FastAPI)     │── Spanish/Arabic/Sorani/Kurmanji text ──▶ bot
-                     │  NLLB-200 ctranslate2    │
-                     └──────────────────────────┘
-
-                     ┌──────────────────────────┐
-                     │  redis (state)           │
-                     └──────────────────────────┘
+                     ┌─────────────────────────────────┐
+   slash commands ──▶│  bot   (Python, voice-recv/)    │
+   voice (DAVE)   ──▶│  discord.py + voice_recv +      │── embed ──▶ Discord text channel
+                     │  DAVE patch + segmenter +       │
+                     │  in-process MT/STT pipeline     │
+                     └─┬───────────────────┬─────┬─────┘
+                       │                   │     │
+                       ▼                   ▼     ▼
+              ┌────────────────┐   ┌──────────────┐  ┌──────────────┐
+              │ stt (Rust      │   │ mt (Python   │  │ redis        │
+              │  whisper.cpp,  │   │  FastAPI,    │  │ (per-guild   │
+              │  large-v3-     │   │  NLLB-200    │  │  state)      │
+              │  turbo)        │   │  ctranslate2)│  │              │
+              └────────────────┘   └──────────────┘  └──────────────┘
 ```
+
+A single Python process holds the gateway connection (slash commands +
+voice receive), runs the segmenter, calls out to STT and MT over
+HTTP, and posts the caption embeds. The `bot` directory is named
+`voice-recv/` for historical reasons (it started as just the voice
+sidecar before being unified).
 
 ## Languages at launch
 
@@ -70,8 +65,9 @@ Five containers in docker-compose:
 - 🇮🇶 **Sorani Kurdish** (`ckb_Arab`, RTL, Arabic script)
 - 🇹🇷 **Kurmanji Kurdish** (`kmr_Latn`, Latin script)
 
-Adding more languages later is one row in `bot/src/languages.ts` —
-NLLB-200 supports 200 languages from one model.
+Adding more languages later is one entry in
+`voice-recv/voice_recv/languages.py` — NLLB-200 supports 200 languages
+from one model.
 
 ## Set up (development on a fresh machine)
 
@@ -81,7 +77,7 @@ The short version:
 
 ```sh
 # system
-brew install python@3.11 ffmpeg opus pnpm node whisper-cpp
+brew install python@3.11 ffmpeg opus whisper-cpp
 # (Docker Desktop separately)
 
 # repo
@@ -91,19 +87,19 @@ git checkout vc-captions-mvp
 python3 -m venv .venv
 .venv/bin/pip install -r .venv-requirements.txt
 python3 -m venv .venv-dpy
-.venv-dpy/bin/pip install discord.py PyNaCl python-dotenv \
-    "git+https://github.com/imayhaveborkedit/discord-ext-voice-recv.git"
+.venv-dpy/bin/pip install -r voice-recv/requirements.txt
 
 # secrets
 cp voice-recv/.env.example voice-recv/.env
-# edit with BOT_TOKEN / CLIENT_ID / TEST_GUILD_ID / TEST_VOICE_CHANNEL_ID
+# edit with BOT_TOKEN
 
-# convert NLLB model
+# convert NLLB model (mt/)
 .venv/bin/python mt/convert.py --output mt/model
 
 # verify
-mt/test.sh                                     # once mt/ server is running
-.venv-dpy/bin/python voice-recv/scratch/smoke_dpy.py   # speaker in VC required
+mt/test.sh                                                # once mt/ server is running
+.venv-dpy/bin/python voice-recv/scratch/smoke_dpy.py      # original DAVE-receive smoke
+PYTHONPATH=voice-recv .venv-dpy/bin/python -m voice_recv  # the unified bot
 ```
 
 ## Documentation map

@@ -8,7 +8,13 @@ automatically. Keep concise; longer context lives in `documentations/`.
 A Discord bot that emits realtime **text captions** in a configured
 text channel while people speak English in a voice channel. Targets at
 launch: Spanish, Modern Standard Arabic, Sorani Kurdish, Kurmanji
-Kurdish. Multi-process Docker stack (bot, voice-recv, stt, mt, redis).
+Kurdish.
+
+**Single Python bot.** discord.py 2.7+ + voice-recv + DAVE-decrypt
+patch handles slash commands, voice receive, segmentation, STT/MT
+calls, and embed posting all in one process. The Docker stack is
+four services: `bot` (Python; built from `voice-recv/`), `stt`,
+`mt`, `redis`.
 
 This is the `vc-captions-mvp` branch — a fork-and-gut rebuild of the
 upstream `wotschofsky/discord-live-translator`. **Do not push to `main`**;
@@ -37,12 +43,13 @@ that's the frozen upstream snapshot. `git remote -v` should be empty.
   FastAPI service in `mt/`. `POST /translate` + `GET /health`. Same
   model serves all 200 NLLB languages.
 - **STT is whisper-large-v3-turbo** in the existing Rust `stt/` service.
-  Model URL bumped in Phase 0; image rebuild deferred to Phase 3 / 6.
+  Image built for `linux/amd64` in Phase 3.
 - **Two Python venvs deliberately**: `.venv/` (shared, has py-cord +
-  torch + ctranslate2 + fastapi) and `.venv-dpy/` (discord.py only —
-  the two libraries collide on the `discord` namespace).
-- **`voice-recv/.env` is gitignored.** Holds bot token + test IDs.
-  Template at `voice-recv/.env.example`.
+  torch + ctranslate2 + fastapi) and `.venv-dpy/` (discord.py + the
+  bot's deps; the two libraries collide on the `discord` namespace
+  so they cannot coexist in one venv).
+- **`voice-recv/.env` is gitignored.** Holds the bot token + service
+  URLs. Template at `voice-recv/.env.example`.
 
 ## Working style
 
@@ -63,5 +70,14 @@ that's the frozen upstream snapshot. `git remote -v` should be empty.
 
 ## What's next
 
-Phase 4 — Node bot skeleton. See `09 §Phase 4`. Don't start without
-the user's goahead.
+Phase 6 — End-to-end docker-compose wire-up + live smoke in
+WikiSubmission. See `09 §Phase 6`. Don't start without the user's
+goahead.
+
+> **2026-05-02 deviation: Phase 4 + Phase 5 merged into a single
+> Python bot.** The original plan was a Node bot (Phase 4) talking
+> to a Python sidecar (Phase 5) over loopback HTTP. Both pieces were
+> built, then thrown out and re-implemented as one Python process
+> living in `voice-recv/voice_recv/`. The §5.1 "two bot identities"
+> decision is reversed — one Discord application now does both slash
+> commands and voice receive. See 09 §Phase 5 for the unified spec.

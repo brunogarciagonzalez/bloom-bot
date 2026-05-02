@@ -22,7 +22,8 @@ chosen by whoever activated the bot, and posts the translation as
 - v1 launch languages: **Spanish** (`spa_Latn`), **Modern Standard
   Arabic** (`arb_Arab`, RTL), **Sorani Kurdish** (`ckb_Arab`, RTL),
   **Kurmanji Kurdish** (`kmr_Latn`).
-- Adding more languages later is one row in `bot/src/languages.ts`.
+- Adding more languages later is one entry in
+  `voice-recv/voice_recv/languages.py` (TARGETS map).
 - **Text only — no voice TTS.** That whole subsystem is deleted.
 
 The full product scope is locked in [`08-scope-lock-in.md`](./08-scope-lock-in.md).
@@ -47,9 +48,8 @@ Don't relitigate v1 scope without reading that file.
 | 1 — De-risk gate | ✅ PASS (modulo human review) | DAVE receive proven via discord.py + 30-line patch (PASS); Whisper-large-v3-turbo STT meets latency budget (PASS); NLLB CSV ready for native-speaker review |
 | 2 — MT service | ✅ DONE | `mt/` ctranslate2 int8 NLLB-200-distilled-600M behind FastAPI; `POST /translate` + `GET /health`; smoke-verified for spa/ckb/kmr; ~600 ms per short utterance |
 | 3 — STT bump | ✅ CODE COMPLETE (prod perf TBD) | Model bumped to `ggml-large-v3-turbo.bin`; whisper-rs `0.10 → 0.16`; Rust base `1.71 → 1.88`; `stt/src/main.rs` refactored for the 0.16 API (`state.as_iter()`); `linux/amd64` image builds and transcribes correctly. `stt/bench.sh` added. Native-Mac-CPU bench: ~4 s for an 11 s clip; production latency on Hetzner CPX31 is not yet measured (deferred to Phase 6/7). |
-| 4 — Node bot | ✅ DONE (pending live-Discord smoke) | discord.js 14.26 + fastify 5 + ioredis + zod + pino. Four slash commands (`/captions setup/on/off/status`), Stop button on activation marker, public audit log lines, hot-switch language same-VC, reject different-VC, auto-stop on empty VC, 19h TTL on `captions:active`. `POST /transcript` HMAC-verified, MT round-trip + embed render with RTL handling. `BOT_MOCK_PIPELINE=1` fakes outbound STT/MT for offline iteration. `pnpm build` + `pnpm typecheck` clean; bot boots, `/healthz` returns ok, bad-HMAC rejected. Five commits, top is `…`. |
-| 5 — Receive sidecar | ✅ CODE COMPLETE (pending live-Discord smoke) | `voice-recv/voice_recv/` Python package: discord.py 2.7+ + davey + voice-recv + the productionized DAVE-decrypt monkey-patch (`dave_patch.py`); `TranscribingSink` with packet-gap (~200ms) + 8s hard-cutoff segmentation; `numpy + scipy.signal.decimate` for 48kHz stereo -> 16kHz mono; FastAPI control plane on port 9090 (`POST /voice/join`, `/voice/leave`, `GET /health`) with `x-bot-secret` auth; sidecar -> bot HMAC matches the Fastify verifier byte-for-byte; multi-stage `Dockerfile`. Headless smoke passes; live test needs the second bot token registered + invited to WikiSubmission with Connect+Speak. Four commits, top is `…`. |
-| 6 — Wire end-to-end | depends on 4+5 | |
+| 4 + 5 — Unified Python bot | ✅ CODE COMPLETE (pending live-Discord smoke) | **Originally Phases 4 (Node bot) and 5 (Python sidecar) — both built, then thrown out and re-implemented as a single Python process** in `voice-recv/voice_recv/` after a discussion about why we need two bot identities. Now: discord.py 2.7+ + davey + voice-recv + the productionized DAVE-decrypt monkey-patch (`dave_patch.py`); slash command tree (`/captions setup/on/off/status`) with discord.py `app_commands.Group`; persistent Stop button (`StopCaptionsView` with @discord.ui.button + custom_id); public audit log lines; hot-switch language same-VC, reject different-VC, anyone-in-VC `/off`, empty-VC auto-stop via `on_voice_state_update`, 19h TTL on `captions:active`; `TranscribingSink` with packet-gap (~200 ms) + 8 s hard-cutoff segmentation; in-process `CaptionsPipeline` (no HTTP between segmenter and renderer — direct method call); MT call to NLLB; embed render with RTL handling for Arabic/Sorani; redis-py asyncio for state; optional `/healthz` FastAPI on `HEALTHZ_PORT`; multi-stage `Dockerfile`. Headless smoke passes; live test needs the bot token registered + invited to WikiSubmission with Connect+Speak (single bot, **same** application as before — no second bot needed). 8 commits in this branch range; chunks 1-4 of the original Phase-4-Node-bot work + chunks 1-4 of the original Phase-5-sidecar work + chunks 1-4 of the unified rewrite, top is `…`. |
+| 6 — Wire end-to-end + live smoke | ⏳ NEXT | |
 | 7 — Polish & ship | | |
 
 **Outstanding human-pole task:** Native-speaker reviewer rates
@@ -87,42 +87,45 @@ which library "should" work.
 
 ## 5. What you do next
 
-**The next phase to start is Phase 6 (end-to-end wire-up).** Plan
-detail is in [`09-mvp-implementation-plan.md`](./09-mvp-implementation-plan.md)
+**The next phase to start is Phase 6 (end-to-end wire-up + live smoke).**
+Plan detail is in [`09-mvp-implementation-plan.md`](./09-mvp-implementation-plan.md)
 § Phase 6. In one paragraph:
 
-> Glue Phases 0-5 with `docker-compose.dev.yml` (already partially in
-> place), real shared `SIDECAR_SHARED_SECRET`, network names so
-> `STT_URL=http://stt:8000` etc. resolve. Verify the full path: speak
-> in WikiSubmission VC -> sidecar captures -> stt transcribes ->
-> bot translates via mt -> embed posts to the captions channel with
-> the right speaker attribution and target-language formatting.
+> `docker-compose.dev.yml` is already wired for the unified bot (service
+> name `bot`, build context `./voice-recv`, env REDIS_URL/STT_URL/MT_URL
+> pointing at the compose service names). Bring it up, verify the full
+> path: speak in WikiSubmission VC -> bot captures via the in-process
+> segmenter -> stt transcribes -> bot translates via mt -> embed posts
+> to the captions channel with the right speaker attribution and
+> target-language formatting.
 
-**Before Phase 6, live-smoke Phase 5 + Phase 4 together** (this is
-the Phase 6 verification, more or less, just outside docker-compose):
+**Live-smoke recipe (the Phase 6 verification, before docker-compose
+even):**
 
-1. Register a SECOND Discord application (e.g., `LiveTranslator-Voice`)
-   in the Developer Portal. Get its BOT_TOKEN and CLIENT_ID. Invite it
-   to WikiSubmission with the **Connect + Speak** permissions only (no
-   slash-command scope).
-2. `cp voice-recv/.env.example voice-recv/.env`, fill in BOT_TOKEN,
-   CLIENT_ID, and the SAME `SIDECAR_SHARED_SECRET` you put in
-   `bot/.env`. Set `STT_URL` and `BOT_INGEST_URL` to point at your
-   running services (default `http://127.0.0.1:8000` works for both
-   if you run stt + bot locally on the same box).
-3. Bring up the stack in three terminals:
+1. **One bot, one token.** Use the existing `VC Translator` Discord
+   application (Client ID `1499921587401396426`). The earlier "register
+   a second bot for voice" instruction is reversed — the unified Python
+   bot does both slash commands and voice receive in the same process.
+2. `cp voice-recv/.env.example voice-recv/.env`, fill in `BOT_TOKEN`.
+   Defaults for `STT_URL` / `MT_URL` / `REDIS_URL` work if you run
+   everything locally on the same box. Set `GUILD_ID` to your test
+   guild for instant slash-command propagation.
+3. Bring up the stack in four terminals:
+   - `redis-server` (or `docker run -p 6379:6379 redis:alpine`)
    - `cd mt && ../.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8080`
    - `docker run -p 8000:8000 stt:phase3` (the Phase 3 image)
-   - `cd bot && pnpm dev`  (no mock — we want real translation)
-   - `cd voice-recv && ../.venv-dpy/bin/python -m voice_recv`
-4. In WikiSubmission: `/captions setup channel:#captions-test` then
-   `/captions on target:arabic`. The Node bot calls the sidecar's
-   `POST /voice/join`. Both bots appear in the VC.
-5. Speak English in the VC. Within ~5 seconds you should see (a) a
-   pino INFO log line in the bot's stdout, and (b) the translated
-   embed appear in `#captions-test`.
-6. Click the **Stop captions** button -> sidecar leaves the VC, marker
-   updates, audit line posts.
+   - `PYTHONPATH=voice-recv .venv-dpy/bin/python -m voice_recv`
+4. In WikiSubmission: `/captions setup channel:#captions-test`, then
+   `/captions on target:arabic`. The bot joins your VC.
+5. Speak English in the VC. Within ~5 seconds you should see (a) the
+   pino-equivalent INFO log line in the bot's stdout
+   (`caption guild=… user=… target=arabic mt_ms=… en="…" tr="…"`) and
+   (b) the translated embed in `#captions-test`.
+6. Click the **Stop captions** button → bot leaves the VC, the marker
+   updates to "Live captions ended", a 🛑 audit line posts.
+7. `/captions on target:arabic` again, then leave the VC yourself
+   → bot detects empty VC and auto-stops with `🛑 Captions stopped — voice
+   channel is empty.`
 
 Phase 3 (STT image rebuild + whisper-rs bump) is done in code; the
 remaining piece is a production-host latency check, which slots into
@@ -300,38 +303,51 @@ In a second terminal: `mt/test.sh` to smoke-verify.
     --wav /tmp/test_sample.wav --target sorani --mt-model 600M
 ```
 
-### Bring up the whole stack via docker-compose (once Phase 4+5 land)
+### Bring up the whole stack via docker-compose
 ```sh
-docker compose -f docker-compose.dev.yml up
-# Currently requires bot to be implemented (Phase 4).
+docker compose -f docker-compose.dev.yml up --build
+# Single bot service named `bot` (built from voice-recv/), plus
+# stt + mt + redis. Healthz on :9091 inside compose.
 ```
 
 ## 8. Repo layout
 
 ```
 .
-├── bot/                          ← Node orchestrator (rewriting in Phase 4)
-│   ├── src/                      ← Surviving Phase-0 files (broken imports OK until Phase 4)
-│   ├── package.json              ← Pruned; needs more deps in Phase 4
-│   └── Dockerfile, tsconfig, etc.
+├── voice-recv/                   ← The unified Python bot (Phase 4 + 5)
+│   ├── voice_recv/               ← The package
+│   │   ├── main.py               ← entrypoint (`python -m voice_recv`)
+│   │   ├── env.py, log_setup.py
+│   │   ├── dave_patch.py         ← libopus loader + DAVE-decrypt monkey-patch
+│   │   ├── pcm.py                ← 48k stereo s16 -> 16k mono WAV
+│   │   ├── stt_client.py, mt_client.py
+│   │   ├── languages.py          ← TARGETS map (4 entries; add a row to add a language)
+│   │   ├── sink.py               ← TranscribingSink: per-user buffers + segmentation
+│   │   ├── manager.py            ← VoiceManager: per-guild VC connection + sink lifecycle
+│   │   ├── pipeline.py           ← CaptionsPipeline: in-process MT + caption render
+│   │   ├── voice_state.py        ← empty-VC auto-stop listener
+│   │   ├── commands/captions.py  ← /captions setup/on/off/status + Stop button + tear_down
+│   │   ├── render/               ← embed builders (post_caption, activation_marker, audit_log)
+│   │   └── storage/captions.py   ← redis-py asyncio wrapper
+│   ├── scripts/deploy_commands.py  ← optional standalone slash sync
+│   ├── scratch/smoke_dpy.py      ← Phase 1.1 DAVE-receive smoke (kept for archival)
+│   ├── requirements.txt, Dockerfile, .env.example
+│   └── .env                      ← Secrets; gitignored
 ├── mt/                           ← NLLB-200 translation service (Phase 2: DONE)
 │   ├── server.py, convert.py, Dockerfile, requirements.txt
 │   ├── scratch/spot_check.py     ← Phase 1.2 quality spot-check
 │   └── model/                    ← Generated; gitignored
-├── voice-recv/                   ← Python receive sidecar (Phase 5)
-│   ├── scratch/smoke_dpy.py      ← Phase 1.1 + DAVE-decrypt patch
-│   └── .env                      ← Secrets; gitignored
 ├── stt/                          ← Rust whisper.cpp service (Phase 3: whisper-rs 0.16 + bench.sh)
 ├── scripts/vertical_slice.py     ← Phase 1.4 host pipeline measurement
 ├── documentations/
 │   ├── 00-README.md
 │   ├── 01..07                    ← Original audit docs (some superseded)
-│   ├── 08-scope-lock-in.md       ← v1 scope (authoritative)
+│   ├── 08-scope-lock-in.md       ← v1 scope (authoritative; with two top-of-file deviation notes)
 │   ├── 09-mvp-implementation-plan.md  ← Build plan (with phase status)
 │   ├── 10-de-risk-results.md     ← Phase 1 empirical findings
 │   └── 11-handoff.md             ← This file
-├── docker-compose.{prod,dev}.yml
-├── README.md                     ← Project README (rewritten)
+├── docker-compose.{prod,dev}.yml ← `bot` service builds from voice-recv/
+├── README.md                     ← Project README
 ├── CLAUDE.md                     ← Top-level LLM guidance
 ├── .venv/, .venv-dpy/            ← Both gitignored
 └── .gitignore

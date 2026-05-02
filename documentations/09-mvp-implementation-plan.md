@@ -302,16 +302,17 @@ toolchain works.
 
 ---
 
-## Phase 4 — Node bot skeleton (~2–3 days) — ✅ DONE (pending live-Discord smoke)
+## Phase 4 — Node bot skeleton (~2–3 days) — ✅ DONE → ⊘ SUPERSEDED + DELETED
 
-> **Status 2026-05-02.** Five chunks landed in commits `0a249f9`,
-> `8f...` (chunk 2), `…` (chunk 3), `9190e61` (chunk 4), and chunk 5
-> (this commit). All four slash commands implemented per the spec lock
-> in §4.5 below. `pnpm typecheck` clean, `pnpm build` clean, headless
-> smoke confirmed: bot boots, Fastify `/healthz` returns `{ok:true}`,
-> `POST /transcript` rejects bad HMAC with 401. Live-Discord
-> verification of the four done-when bullets requires real BOT_TOKEN +
-> CLIENT_ID and is the user's hands-on step before Phase 5.
+> **Status 2026-05-02.** Originally built and shipped as a Node bot
+> over five chunks (commits `0a249f9` through `c3020a2`). Then the
+> two-bot architecture was reconsidered (see §5.1 deviation note) and
+> the entire Node bot was deleted in favor of a unified Python
+> implementation. The TypeScript design captured below is **kept as
+> historical record** because every locked spec item — command surface,
+> auth, hot-switch, audit logging, Stop button, RTL handling — carries
+> over to the Python rewrite unchanged. Treat 4.4–4.7 as the design
+> spec; the implementation lives in `voice-recv/voice_recv/`.
 
 The orchestrator. Owns slash commands, settings storage, the `/transcript` ingestion endpoint, and Discord channel posting.
 
@@ -551,24 +552,33 @@ A `BOT_MOCK_PIPELINE=1` env that fakes STT and MT responses so the bot can be ex
 
 ---
 
-## Phase 5 — Python receive sidecar (~2–3 days) — ✅ CODE COMPLETE (pending live-Discord smoke)
+## Phase 5 — Receive + everything else (unified Python bot) — ✅ CODE COMPLETE (pending live-Discord smoke)
 
-> **Status 2026-05-02.** Four chunks landed in commits `9be2c90`,
-> `315f4d1`, … (chunk 3), and chunk 4 (this commit). DAVE-aware
-> AudioReader.callback productionized from the Phase 1.1 smoke;
-> packet-gap + 8 s hard-cutoff segmenter implemented per §5.4;
-> FastAPI control plane (POST /voice/join, /voice/leave, GET /health)
-> with `x-bot-secret` auth; sidecar -> bot HMAC matches the bot's
-> Fastify verifier byte-for-byte; multi-stage Dockerfile.
+> **Status 2026-05-02. THIS IS THE PRODUCTION BOT.** Originally
+> scoped as just the receive sidecar. Built as such over four chunks
+> (commits `9be2c90` through `77ae5f7`), THEN absorbed Phase 4's slash
+> commands + render + storage when the two-bot architecture was
+> abandoned. Final implementation lives in `voice-recv/voice_recv/`
+> (commits `…` through `…` for the unification). Single Python process
+> on a SINGLE Discord bot token. No inter-process HTTP (the old
+> `/voice/join`, `/voice/leave`, `/transcript` and the HMAC plumbing
+> are gone — replaced by direct in-process method calls). Optional
+> `/healthz` FastAPI endpoint is the only HTTP server left, opt-in
+> via `HEALTHZ_PORT`.
 >
-> Headless smoke confirmed: sidecar boots, FastAPI `/health` returns
-> `{ok:true, ready:false}` until Discord login, bad-secret /voice/join
-> returns 401, good-secret while not-ready returns 503. Live
-> verification (real second-bot token registered in Developer Portal,
-> joined to WikiSubmission with Connect+Speak) is the user's hands-on
-> step.
+> Headless smoke: bot boots, libopus loads, DAVE patch installs,
+> `/healthz` returns `{ok:true, ready:false, active_guilds:[]}` while
+> Discord login is in flight; clean shutdown on SIGTERM. Live
+> verification (BOT_TOKEN + Redis + stt + mt) is the user's hands-on
+> Phase 6 step.
+>
+> **§5.1 reversed:** the original two-bot decision (one for commands,
+> one for voice) is gone. One bot, one token, one process. The §5.1
+> reasoning was sound for a Node-orchestrator architecture; with
+> everything in Python in one process, the gateway connection is
+> shared naturally.
 
-The piece that makes DAVE-protected audio reach the pipeline. Owns one Discord bot login (separate from the Node bot's — see §5.1), receives audio, segments it into utterances, ships transcripts.
+The bot. Owns the gateway connection, the slash command tree, the persistent Stop button, voice receive (with DAVE), per-user PCM segmentation, the in-process MT/STT pipeline, and embed rendering.
 
 > **Stack revised after Phase 1.1.** Original spec named py-cord;
 > empirically py-cord 2.7.2 has no DAVE support and the connection
@@ -589,13 +599,27 @@ The piece that makes DAVE-protected audio reach the pipeline. Owns one Discord b
 > explicit, no monkey-patching at runtime, easier to maintain), or
 > upstream a PR (parallel work, doesn't block v1).
 
-### 5.1 Bot identity decision — `XS`
+### 5.1 Bot identity decision — `XS` — ⊘ REVERSED
 
-A bot token can have only one gateway connection. The Node bot already holds a gateway connection for slash commands. So the sidecar needs **its own bot token, registered as a separate Discord application**: `LiveTranslator-Voice`. This bot is invited to guilds with `Connect` and `Speak` permissions only — no slash commands. Its sole job is voice receive.
+> **Original decision** (kept for context): the Node bot held the
+> gateway connection for slash commands, the sidecar would need its
+> own bot identity for the voice WS, so two Discord applications
+> (`LiveTranslator` + `LiveTranslator-Voice`), two bots in the VC.
+>
+> **Why it was reversed.** The user pushed back on the "two bots in
+> VC member list" UX cost and asked whether we could collapse to one.
+> Two paths existed: rewrite the Node bot in Python so everything
+> lives in one process (one token, one gateway connection, no need
+> for two identities), or keep the split. The user chose the rewrite.
+> See `08` deviation banner for the full reasoning.
 
-Yes, this means **two bots in each guild**: one for commands (`LiveTranslator`), one for voice (`LiveTranslator-Voice`). This is clean architecturally (failure isolation, separate rate-limit buckets) and is how every two-process Discord bot works.
-
-The `/captions on` flow becomes: Node bot stores active state → Node bot RPCs the sidecar → sidecar (using its own token) joins the VC. The user sees both bots in the VC member list.
+**Locked decision:** one Discord application (the existing
+`VC Translator`, Client ID `1499921587401396426`). One token. One
+gateway connection. The single Python process holds both the
+interaction listener (slash commands + Stop button) and the voice
+receive client. The `/captions on` flow is now: slash command handler
+calls the in-process `VoiceManager.join()`, which connects the bot's
+own voice client to the VC and starts the segmenter.
 
 ### 5.2 Bootstrap — `S`
 
