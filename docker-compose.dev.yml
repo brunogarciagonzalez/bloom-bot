@@ -77,6 +77,27 @@ services:
       - 8080:8080
     volumes:
       - ./mt/model:/app/model:ro
+    environment:
+      # Currently bind-mounting the 1.3B int8 variant. 600M variant
+      # backed up at mt/model-600M/ for instant swap-back if 1.3B
+      # latency becomes painful. 1.3B noticeably better quality on
+      # connected discourse vs 600M — worth the per-call cost when
+      # combined with sentence splitting + inter_threads=2 below.
+      - MT_MODEL_ID=facebook/nllb-200-distilled-1.3B
+      - MT_QUANT=int8
+      # Speed-pass tuning. The big latency win on 1.3B comes from the
+      # bot-side sentence splitter (voice_recv/pipeline.py) which
+      # makes each mt call short, plus MT_INTER_THREADS=2 for two
+      # parallel translations. Without those, 1.3B times out on
+      # multi-sentence utterances.
+      # MT_BEAM=2 (was 4 default) — ~40% faster than beam=4.
+      # MT_INTRA_THREADS=6 — cores per request.
+      # MT_INTER_THREADS=2 — concurrent in-flight requests. Doubles
+      # peak RAM (~2.6 GB instead of ~1.3 GB on 1.3B; well within
+      # Docker Desktop's default allocation).
+      - MT_BEAM=2
+      - MT_INTRA_THREADS=6
+      - MT_INTER_THREADS=2
     # Healthcheck is baked into mt/Dockerfile.dev: it polls /health and
     # only goes "healthy" once the NLLB model is loaded into memory.
     # Compose v3 honors this for `condition: service_healthy`.

@@ -26,7 +26,13 @@ class TranslateOutput:
 
 
 class MtClient:
-    def __init__(self, base_url: str, timeout_s: float = 15.0) -> None:
+    def __init__(self, base_url: str, timeout_s: float = 60.0) -> None:
+        # 60 s default. Was 15 s; live smoke against NLLB-1.3B int8_float16
+        # showed httpx.ReadTimeout on legitimate translations under
+        # concurrent load (multiple utterances pile up while mt is busy).
+        # The bot's pipeline drops on timeout, so a too-tight value just
+        # silently loses translations even though mt eventually returns
+        # 200 OK. 60 s is comfortable headroom on Apple Silicon CPU.
         self._base = str(base_url).rstrip("/")
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_s))
 

@@ -40,6 +40,10 @@ Env vars
     MT_PORT       Bind port.  Default: 8080
     MT_INTRA_THREADS  ctranslate2 intra_threads (per-request CPU).
                       Default: 0 (= use all cores)
+    MT_INTER_THREADS  ctranslate2 inter_threads (parallel requests).
+                      Default: 1 (= serial). Bumping to 2+ allows
+                      multiple translations in flight at once at the
+                      cost of N× memory.
 """
 
 from __future__ import annotations
@@ -67,6 +71,7 @@ QUANT = os.environ.get("MT_QUANT", "int8")
 BEAM = int(os.environ.get("MT_BEAM", "4"))
 MAX_TOKENS = int(os.environ.get("MT_MAX_TOKENS", "256"))
 INTRA_THREADS = int(os.environ.get("MT_INTRA_THREADS", "0"))
+INTER_THREADS = int(os.environ.get("MT_INTER_THREADS", "1"))
 
 # Module-level state populated by the lifespan handler
 _state: dict = {
@@ -83,13 +88,13 @@ async def lifespan(app: FastAPI):
     t0 = time.monotonic()
     _state["tokenizer"] = AutoTokenizer.from_pretrained(MODEL_ID)
 
-    log.info("loading ctranslate2 translator (%s, quant=%s, intra=%s) ...",
-             MODEL_DIR, QUANT, INTRA_THREADS or "all")
+    log.info("loading ctranslate2 translator (%s, quant=%s, intra=%s, inter=%d) ...",
+             MODEL_DIR, QUANT, INTRA_THREADS or "all", INTER_THREADS)
     _state["translator"] = ctranslate2.Translator(
         MODEL_DIR,
         compute_type=QUANT,
         intra_threads=INTRA_THREADS,
-        inter_threads=1,
+        inter_threads=INTER_THREADS,
     )
     _state["warm"] = True
     log.info("model warm in %.1fs; ready", time.monotonic() - t0)
