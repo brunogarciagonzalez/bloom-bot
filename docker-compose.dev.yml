@@ -45,11 +45,21 @@ services:
       - 8000:8000
 
   mt:
-    build: ./mt
+    # Dev variant skips the in-image NLLB download + ctranslate2 conversion
+    # (the production Dockerfile does both inside the converter stage and
+    # needs ~6-8 GB of RAM, which OOMs Docker Desktop's default 8 GB
+    # allocation on macOS). Instead, the pre-converted model from
+    # `mt/model/` (run `.venv/bin/python mt/convert.py --output mt/model`
+    # once) is bind-mounted into the container at /app/model.
+    build:
+      context: ./mt
+      dockerfile: Dockerfile.dev
     restart: always
     ports:
       - 8080:8080
-    # Healthcheck is baked into mt/Dockerfile: it polls /health and
+    volumes:
+      - ./mt/model:/app/model:ro
+    # Healthcheck is baked into mt/Dockerfile.dev: it polls /health and
     # only goes "healthy" once the NLLB model is loaded into memory.
     # Compose v3 honors this for `condition: service_healthy`.
 
