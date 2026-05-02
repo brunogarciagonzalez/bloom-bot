@@ -80,7 +80,23 @@ def _dave_aware_callback(self: AudioReader, packet_data: bytes) -> None:
         dave_session = getattr(self.voice_client._connection, "dave_session", None)
         if dave_session is not None and dave_session.ready:
             uid = self.voice_client._ssrc_to_id.get(packet.ssrc)
-            if uid is not None and not dave_session.can_passthrough(uid):
+            if uid is None:
+                # On a DAVE-enforced channel, an unknown SSRC means we
+                # received a packet before the SPEAKING event mapped
+                # ssrc -> user_id. Without uid we cannot call
+                # dave_session.decrypt(), and feeding the still-
+                # DAVE-encrypted bytes to the opus decoder triggers
+                # `OpusError("corrupted stream")` which kills the
+                # PacketRouter thread for the rest of the session.
+                # Drop the packet; the next one for the same SSRC after
+                # the SPEAKING event arrives will decrypt fine.
+                if packet.is_silence():
+                    return
+                log.debug(
+                    "dropping DAVE packet for unmapped ssrc %s", packet.ssrc
+                )
+                return
+            if not dave_session.can_passthrough(uid):
                 try:
                     packet.decrypted_data = dave_session.decrypt(
                         uid, davey.MediaType.audio, packet.decrypted_data
@@ -103,6 +119,9 @@ def _dave_aware_callback(self: AudioReader, packet_data: bytes) -> None:
         return
 
     if packet.ssrc not in self.voice_client._ssrc_to_id:
+        # Non-DAVE path: unknown SSRCs get a one-line breadcrumb. (For
+        # DAVE we already returned above.) Silence frames are normal
+        # housekeeping; ignore.
         if packet.is_silence():
             return
         log.info("received packet for unknown ssrc %s", packet.ssrc)
