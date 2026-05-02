@@ -7,9 +7,11 @@ services:
     env_file: .env
     environment:
       - REDIS_URL=redis://redis:6379
-      - STT_HOST=http://stt:8000
+      - STT_URL=http://stt:8000
+      - MT_URL=http://mt:8080
     depends_on:
       - stt
+      - mt
       - redis
 
   stt:
@@ -17,6 +19,12 @@ services:
     restart: always
     ports:
       - 8000:8000
+
+  mt:
+    build: ./mt
+    restart: always
+    ports:
+      - 8080:8080
 
   redis:
     image: redis:alpine

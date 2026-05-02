@@ -7,14 +7,23 @@ services:
     env_file: .env
     environment:
       - REDIS_URL=redis://redis:6379
-      - STT_HOST=http://stt:8000
+      - STT_URL=http://stt:8000
+      - MT_URL=http://mt:8080
     depends_on:
       - stt
+      - mt
       - redis
 
   stt:
     build: ./stt
     restart: always
+
+  mt:
+    build: ./mt
+    restart: always
+    # Healthcheck baked into mt/Dockerfile gates `depends_on: mt: condition: service_healthy`.
+    # Compose v3 doesn't honor that without enabling the deploy module, but the bot
+    # also waits for /health -> warm:true at its own startup gate.
 
   redis:
     image: redis:alpine
