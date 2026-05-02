@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
 model/
+model-*/
 output/
 *.log
