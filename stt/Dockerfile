@@ -43,8 +43,8 @@ WORKDIR /app
 
 # Download whisper.cpp model
 RUN mkdir models/ && \
-    wget https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin --progress=bar:force:noscroll -P models/
-ENV MODEL_PATH "models/ggml-small.bin"
+    wget https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin --progress=bar:force:noscroll -P models/
+ENV MODEL_PATH "models/ggml-large-v3-turbo.bin"
 
 # Copy binary from builder stage
 COPY --from=builder /app/target/release/stt .
