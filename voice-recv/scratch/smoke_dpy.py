@@ -23,9 +23,91 @@ import sys
 import time
 from pathlib import Path
 
+import davey
 import discord
 from discord.ext import voice_recv
+from discord.ext.voice_recv import rtp as voice_rtp
+from discord.ext.voice_recv.reader import AudioReader
 from dotenv import load_dotenv
+
+# discord.py does not auto-load libopus on macOS. Without this, RTP
+# packets arrive but cannot be decoded -> looks like "FAIL: zero
+# frames received" with an OpusNotLoaded traceback in the log.
+if not discord.opus.is_loaded():
+    for candidate in (
+        os.environ.get("LIBOPUS_PATH"),
+        "/opt/homebrew/lib/libopus.0.dylib",
+        "/opt/homebrew/lib/libopus.dylib",
+        "/usr/local/lib/libopus.0.dylib",
+        "/usr/local/lib/libopus.dylib",
+        "libopus.so.0",  # Linux
+    ):
+        if candidate is None:
+            continue
+        try:
+            discord.opus.load_opus(candidate)
+            break
+        except (OSError, TypeError):
+            continue
+
+# discord-ext-voice-recv (0.5.3a) only does the transport-layer decryption
+# (XSalsa20 / aead_xchacha20). It does NOT call davey.DaveSession.decrypt(),
+# so on DAVE-enforced channels every packet hands DAVE-encrypted bytes to
+# Opus, producing OpusError("corrupted stream"). Patch the reader's
+# callback to inject the DAVE decrypt step after transport decrypt.
+_orig_callback = AudioReader.callback
+
+
+def _dave_aware_callback(self: AudioReader, packet_data: bytes) -> None:
+    if voice_rtp.is_rtcp(packet_data):
+        # RTCP isn't DAVE-encrypted; just defer to original.
+        return _orig_callback(self, packet_data)
+
+    packet = None
+    try:
+        packet = voice_rtp.decode_rtp(packet_data)
+        packet.decrypted_data = self.decryptor.decrypt_rtp(packet)
+
+        dave_session = getattr(self.voice_client._connection, "dave_session", None)
+        if dave_session is not None and dave_session.ready:
+            uid = self.voice_client._ssrc_to_id.get(packet.ssrc)
+            if uid is not None and not dave_session.can_passthrough(uid):
+                try:
+                    packet.decrypted_data = dave_session.decrypt(
+                        uid, davey.MediaType.audio, packet.decrypted_data
+                    )
+                except Exception:
+                    logging.getLogger("dave_patch").exception(
+                        "DAVE decrypt failed ssrc=%s user=%s", packet.ssrc, uid
+                    )
+                    return
+    except Exception:
+        if packet_data and len(packet_data) == 74 and packet_data[1] == 0x02:
+            return  # ignore IP discovery packet
+        logging.getLogger("dave_patch").exception("packet decode/decrypt failed")
+        return
+
+    if self.error:
+        self.stop()
+        return
+
+    if packet.ssrc not in self.voice_client._ssrc_to_id:
+        if packet.is_silence():
+            return
+        logging.getLogger("dave_patch").info(
+            "Received packet for unknown ssrc %s", packet.ssrc
+        )
+
+    self.speaking_timer.notify(packet.ssrc)
+    try:
+        self.packet_router.feed_rtp(packet)
+    except Exception as e:
+        logging.getLogger("dave_patch").exception("router error")
+        self.error = e
+        self.stop()
+
+
+AudioReader.callback = _dave_aware_callback
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(ENV_FILE)

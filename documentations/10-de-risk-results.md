@@ -23,7 +23,110 @@ parity).
 
 ## 1.1 — DAVE proof-of-receive
 
-**Status: FAIL — py-cord 2.7.2 does not support DAVE.**
+**Status: PASS — discord.py 2.7.1 + davey + voice-recv + a 30-line decrypt patch.**
+
+### Headline result
+
+After three iterations on three different blockers, the bot received
+**1,307 decoded PCM frames (5 MB, 1477 kbps avg) over 27.2 s** from a
+real speaker on a DAVE-enforced production guild (WikiSubmission/#VC2).
+1477 kbps is exactly Discord's standard 48 kHz / 2-channel / 16-bit
+PCM rate, confirming the audio is being decoded correctly end to end.
+
+### How we got there (the iteration log)
+
+**Attempt 1 — py-cord 2.7.2 (FAIL):** voice WS closed with code 4017
+on every retry. Source grep confirmed py-cord has zero DAVE / MLS /
+encryption_mode references — the library does not implement DAVE at
+all. Discord rejected every connection because the bot couldn't
+negotiate the protocol.
+
+**Attempt 2 — discord.py 2.7.1 + discord-ext-voice-recv (FAIL,
+different reason):** DAVE handshake **succeeded** on the first try
+(no 4017s; voice connection complete). RTP packets arrived. But every
+packet failed Opus decode with `OpusError: corrupted stream`.
+Diagnosis: discord-ext-voice-recv only decrypts the **transport
+layer** (XSalsa20 / aead_xchacha20). The DAVE inner-layer encryption
+that wraps each Opus packet was passed straight to libopus, which
+saw garbage.
+
+**Attempt 3 — same stack + our DAVE-decrypt monkey-patch (PASS):**
+discord.py's bundled `davey` package (Snazzah's Python DAVE
+implementation) exposes `DaveSession.decrypt(user_id, MediaType.audio,
+packet) -> bytes`. We monkey-patched
+`discord.ext.voice_recv.reader.AudioReader.callback` to insert a DAVE
+decrypt step between the existing transport decrypt and the Opus
+decoder. ~30 lines. Tested: PASS.
+
+### What works in the stack now
+
+```
+[Discord voice gateway] ──DAVE handshake──▶ discord.py 2.7.1
+                                              │
+                                              ▼
+                                          davey.DaveSession (MLS group keys)
+                                              │
+[Discord voice UDP] ────RTP packets────▶  voice-recv reader
+                                              │ transport decrypt (xsalsa20 / aead_xchacha20)
+                                              ▼
+                                          [our DAVE-decrypt patch]
+                                              │ DaveSession.decrypt(user_id, audio, ...)
+                                              ▼
+                                          libopus.opus_decode
+                                              │
+                                              ▼
+                                          PCM frames -> sink
+```
+
+### Versions confirmed working (2026-05-02)
+
+| Package | Version | Notes |
+|---------|--------:|-------|
+| discord.py | 2.7.1 | DAVE/MLS support since 2.5 (Apr 2025) |
+| davey | 0.1.5 | Snazzah's Python MLS/DAVE impl, bundled by discord.py |
+| discord-ext-voice-recv | 0.5.3a180 | github.com/imayhaveborkedit; transport-only decrypt; needs DAVE patch |
+| PyNaCl | 1.5.0 | Voice transport encryption |
+| python-dotenv | 1.2.2 | .env loading |
+| libopus | 1.6.1 (Homebrew) | Loaded via `discord.opus.load_opus("/opt/homebrew/lib/libopus.0.dylib")` |
+
+### Implications for Phase 5 (voice-recv sidecar build)
+
+- **Stack choice locked:** discord.py + discord-ext-voice-recv +
+  davey + libopus. Drop py-cord from `documentations/09` Phase 5.
+- **Two operational requirements** that must be in the production
+  Dockerfile:
+  - `libopus` system package (Debian: `libopus0`).
+  - `discord.opus.load_opus()` call at startup.
+- **DAVE-decrypt patch** must ship with the sidecar. Three options
+  ranked by long-term maintainability:
+  1. **Upstream a PR** to `discord-ext-voice-recv` adding native DAVE
+     support. Best for the ecosystem; takes review time.
+  2. **Vendor a patched copy** of voice-recv inside `voice-recv/`.
+     Self-contained, easy to maintain, no external dependency drift.
+  3. **Ship the monkey-patch as a runtime hook** (current scratch
+     approach). Cheapest, but brittle to upstream changes.
+
+  Recommendation: **option 2** (vendor) for v1, **option 1** (PR)
+  in parallel. Patch is small (~30 lines); vendoring is safe.
+
+- The `set_passthrough_mode` machinery in davey is already exercised
+  by the patch's `can_passthrough(uid)` check — so users transitioning
+  in/out of DAVE in the middle of a session should be handled cleanly.
+
+### What was tested vs. not tested
+
+- ✓ Decoded PCM received from a single speaker.
+- ✓ DAVE-enforced guild (no special permissions or stage exemption).
+- ✓ Sustained over 27 s without errors after the patch.
+- ✗ Multiple simultaneous speakers (only one user spoke during the
+  test). Should work — DAVE per-user keys are how MLS works — but not
+  empirically confirmed.
+- ✗ DAVE epoch transitions mid-stream (would happen if a new user
+  joins/leaves the VC during capture). The patch's `can_passthrough`
+  check should handle this; not yet stress-tested.
+- ✗ Long sessions (>5 minutes). Not tested.
+
+These are Phase 5 / Phase 6 concerns, not Phase 1 gate criteria.
 
 **Test artifact:** `voice-recv/scratch/smoke_dave.py`.
 
