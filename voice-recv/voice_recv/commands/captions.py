@@ -109,12 +109,9 @@ async def _handle_setup(
     if interaction.guild is None or not isinstance(interaction.user, discord.Member):
         await _ephemeral_error(interaction, "Use this in a server.")
         return
-    if not interaction.user.guild_permissions.manage_channels:
-        await _ephemeral_error(
-            interaction,
-            "You need the **Manage Channels** permission to run `/captions setup`.",
-        )
-        return
+    # Manage-Channels gate intentionally dropped for v1 — see 08
+    # deviation banner. Close-knit private guild, accountability comes
+    # from the public ⚙ audit log line + Discord-native timeout/ban.
 
     await get_store().set_config(
         interaction.guild.id, CaptionsConfig(text_channel_id=str(channel.id))

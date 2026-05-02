@@ -15,6 +15,16 @@ If you only read one document in this folder before writing code, it should be t
 > additive — re-introducing opt-out later is one Redis SET + one check
 > in the in-process pipeline, no schema changes.
 
+> **2026-05-02 deviation: `/captions setup` no longer requires Manage
+> Channels.** The original §2 "Privacy guards" line called for the
+> setup command to be admin-only. For a close-knit private guild
+> where there isn't always an admin around, the gate was an active
+> bottleneck. Anyone in the guild can now run `/captions setup`. The
+> public `⚙ Captions channel set to #channel by @user.` audit line
+> still posts, so accountability + Discord-native timeout/ban remain
+> the anti-griefing tools. Same reasoning thread as the opt-out
+> descope above.
+
 > **2026-05-02 deviation: single Python bot, not Node + Python.** The
 > §6 / §7 architecture below describes a Node orchestrator (slash
 > commands) plus a Python sidecar (voice receive) talking over loopback
