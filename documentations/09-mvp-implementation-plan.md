@@ -475,14 +475,36 @@ The (patched) `voice_recv` provides per-user PCM frames via a
 custom `AudioSink` subclass (see `CountingSink` in `smoke_dpy.py`
 for the working pattern). For each user:
 - Buffer 16 kHz mono PCM frames.
-- Detect end-of-utterance: 700 ms of silence (RMS energy below threshold). This matches Phase 2.7 of `05-implementation-plan.md` — the existing 100 ms threshold is too aggressive; 700 ms gives whisper better segments.
-- On end-of-utterance, encode to 16 kHz mono WAV in memory.
+- Detect end-of-utterance via **packet-gap**: when no RTP audio
+  packets have arrived for ~200 ms (voice-recv exposes
+  `packet.is_silence()` and per-SSRC speaking events, so this is
+  free — Discord's client-side VAD has already decided the speaker
+  stopped). No server-side RMS analysis needed for v1.
+- **Hard cutoff at ~8 s of continuous speech** — force-flush the
+  buffer even if no packet gap has fired. This bounds caption
+  latency for monologue-style speech (lectures, sermons, reading
+  aloud) where the speaker may not pause for many seconds. Without
+  this, a never-pausing speaker would: (a) blow whisper's 30 s
+  context window, (b) make the bot look dead from the audience's
+  perspective, (c) accumulate unbounded PCM in memory.
+- On end-of-utterance (gap or cutoff), encode to 16 kHz mono WAV
+  in memory and ship to STT.
+
+**Why 8 s and not 5/10/15:** the cutoff only fires on monologues
+(normal conversation has natural pauses every 3–8 s, well within the
+gap detector). For the monologue case, viewers reading captions want
+them to flow steadily, not arrive in 15-second blocks. Whisper-large-
+v3-turbo has no quality issues with 5–8 s clips, and NLLB still has
+enough sentence context to translate well. Going shorter (3–5 s) cuts
+mid-word too often and starves NLLB of context. Going longer (10–15 s)
+unnecessarily delays captions during lectures. **8 s is a tunable
+default — revisit after the first live test in WikiSubmission.**
 
 Edge cases to handle:
 - User leaves VC mid-utterance → flush buffer.
 - User is in opt-out set (sidecar has a Redis client too, reads `captions:optout` set on each new utterance) → discard buffer without shipping.
 - Silence-only segments → discard.
-- Very long utterances (>30 s) → forced flush at 30 s to keep latency bounded.
+- Cutoff lands mid-word (a known cost of fixed-length cutoffs) → accept for v1; if real users complain, the next iteration is to add Silero VAD on top to find soft pauses inside speech and snap the cutoff to the nearest one.
 
 ### 5.5 STT call — `XS`
 
