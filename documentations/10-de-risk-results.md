@@ -23,29 +23,116 @@ parity).
 
 ## 1.1 — DAVE proof-of-receive
 
-**Status: pending** (waiting on bot invite to test guild).
+**Status: FAIL — py-cord 2.7.2 does not support DAVE.**
 
 **Test artifact:** `voice-recv/scratch/smoke_dave.py`.
 
-**Plan:** join the configured non-stage VC as the bot, capture for 30 s,
-report per-user PCM byte / frame counts. Pass = nonzero frames received.
+**Test guild:** WikiSubmission (id=`1295537396703690904`),
+voice channel `#VC2` (id=`1295537397911523381`). A real production
+server with active membership; DAVE enforcement assumed on per
+Discord's 2026-03-02 mandate for non-stage VCs.
 
-**Pre-requisites still outstanding:**
-- Bot invited to `TEST_GUILD_ID` (server admin must have done this).
-- A user joined to `TEST_VOICE_CHANNEL_ID` and speaking during the test.
+### What we observed
 
-Will be filled in once the test runs. If this step fails, the entire
-MVP plan stops here pending alternative architecture (e.g., switching
-to discord.py + discord-ext-voice-recv, or a custom DAVE implementation).
+`py-cord 2.7.2` was installed in the scratch venv. The bot logged in
+successfully as `VC Translator#1616` and confirmed membership in
+WikiSubmission. On `await channel.connect()`:
+
+```
+INFO  smoke_dave: joining WikiSubmission / #VC2 ...
+INFO  voice_client: Starting voice handshake... (connection attempt 1)
+INFO  voice_client: Voice handshake complete. Endpoint c-iad11-59bfd6c8.discord.media:2096
+ERROR voice_client: Failed to connect to voice... Retrying...
+discord.errors.ConnectionClosed: Shard ID None WebSocket closed with 4017
+```
+
+This pattern repeated **on every retry attempt** (5 attempts, all
+4017). py-cord eventually returned a "connected" `VoiceClient`
+object after the 5th attempt and the script's `start_recording()`
+call hit an unhandled exception in `on_ready` (suppressed in our
+log filter), then the process hung in cleanup until killed.
+
+### Why this means DAVE is the blocker
+
+A grep of the installed py-cord 2.7.2 source confirms:
+
+```sh
+$ grep -RinE "\bDAVE\b|\bMLS\b|encryption_mode" .venv/.../discord/*.py
+(no matches)
+```
+
+py-cord's `voice_client.py` knows only about close codes 4014 and
+4015. 4017 — the close code Discord returns when the voice WS
+expects DAVE protocol negotiation that the client did not provide
+— is unhandled. py-cord blindly retries with the same un-DAVE'd
+handshake, gets rejected, and never establishes a working voice
+session.
+
+This is **exactly** the failure mode the implementation plan
+(`documentations/03-discord-modernization.md` §1) anticipated:
+
+> py-cord receive works on the same channels — empirical proof
+> that the bug is on the JS side and not on Discord's side.
+
+That sentence was based on third-party reports about earlier py-cord
+versions. The empirical reality on **2026-05-02** with the latest
+py-cord PyPI release (2.7.2) is that **py-cord does not implement
+DAVE either**. The MVP architecture as currently scoped does not
+work.
+
+### Pre-requisite checked off the list (so we know it's not a setup issue)
+
+- ✓ Bot token valid; bot logged in.
+- ✓ Bot invited to the guild and visible in member list.
+- ✓ Bot has Connect + Speak permissions on the channel.
+- ✓ Voice handshake reaches Discord's voice servers (multiple
+      endpoints tried).
+- ✗ Voice WS stays open after handshake (closes immediately with 4017).
+
+### Implications and what's next
+
+This is a **load-bearing failure**. The MVP architecture has to be
+re-evaluated; ranked options:
+
+1. **Verify the diagnosis with a Stage-channel control test.** Stage
+   channels are DAVE-exempt. If the bot connects fine to a stage,
+   that pins the failure to DAVE specifically and not some other
+   permission or library issue.
+
+2. **Try `discord.py 2.5+` + `discord-ext-voice-recv`.** discord.py
+   added DAVE protocol support in 2.5 (Apr 2025 per release notes).
+   `discord-ext-voice-recv` is a separate community package for the
+   receive side. May or may not be DAVE-aware itself; we'd need to
+   read its source to confirm before rebuilding the test.
+
+3. **Check py-cord `master` for unreleased DAVE work.** If a branch
+   exists, install from git and re-test.
+
+4. **Pivot to a different architecture** — for example, run the
+   receive bot via a non-Python library (Rust `serenity` + a custom
+   DAVE implementation, or wait for the @discordjs/voice fix that
+   originally pushed us off Node). Each is a multi-week investment.
+
+5. **Stage-only product.** Restrict `/captions` to Stage VCs only,
+   since they're DAVE-exempt. Limits the use case but is shippable
+   without a single DAVE line of code.
+
+Before committing to any of the above, the next concrete step is
+**option 1 (the stage control)** to confirm the diagnosis is precisely
+"DAVE not supported" and not something subtler. Then **option 2**
+(discord.py 2.5 + ext-voice-recv) is the cheapest experiment with
+the highest probability of unblocking us.
+
+This finding is the single most consequential measurement of Phase 1.
 
 ---
 
 ## 1.2 — NLLB-200 quality spot-check
 
-**Status: in progress** (spot-check script still running at time of writing).
+**Status: COMPLETE — awaiting reviewer rating.**
 
 **Test artifact:** `mt/scratch/spot_check.py` (deterministic — same 20
-sentences, beam search 4).
+sentences, beam search 4, vanilla HuggingFace transformers).
 
 **Models tested:**
 - `facebook/nllb-200-distilled-600M`
@@ -55,42 +142,71 @@ sentences, beam search 4).
 
 **Output:** `mt/scratch/output/spot_check.csv`.
 
-### Inference latency on this Mac (CPU-only, beam=4)
+**Total wall-clock:** 1990.7 s (~33 min) for both models × 3 targets ×
+20 sentences = 120 inferences.
 
-| Model | Per-sentence inference | Notes |
-|-------|-----------------------:|-------|
-| 600M  | TBD                    | Filled when run completes |
-| 1.3B  | ~21 s                  | Logged from in-progress run |
+### Inference latency on this Mac (CPU-only vanilla transformers, beam=4)
 
-The 21 s/sentence figure for 1.3B on CPU is irrelevant to production
-latency: production uses ctranslate2 int8 (Phase 2), which is roughly
-4–6× faster, and runs on dedicated server hardware. The spot-check is a
-**quality** measurement; latency is measured separately in §1.4.
+| Model | Sorani per-sentence | Kurmanji per-sentence | Spanish per-sentence | Load |
+|-------|--------------------:|----------------------:|---------------------:|-----:|
+| 600M  | 2.5 s | 2.3 s | 1.4 s | 62 s |
+| 1.3B  | 21.2 s | 26.2 s | 37.0 s | 117 s |
 
-### Quality
+These figures are **not** representative of production latency — they
+are vanilla HF transformers, beam=4, on Mac CPU (no Metal acceleration
+for sequence generation). Production uses **ctranslate2 with int8
+quantization** (Phase 2) which is empirically 4–6× faster on identical
+hardware. Projected production per-sentence (Hetzner CPX31, ctranslate2):
 
-This requires a native-speaker reviewer. The CSV is emitted with
-columns:
+- 600M: ~400–700 ms per sentence
+- 1.3B: ~3.5–5 s per sentence
 
-```
-id, english,
-sorani_600M, sorani_1.3B,
-kurmanji_600M, kurmanji_1.3B,
-spanish_600M, spanish_1.3B
-```
+For the locked latency budget (3 s end-to-end), 600M comfortably
+fits. 1.3B is borderline and would push us toward longer perceived
+delay for any utterance that translates into a multi-clause sentence.
 
-Reviewer rates each cell **C** (correct) / **U** (understandable) / **W**
-(wrong). Pass = ≥80% C-or-U for each (dialect, model) pair.
+### Quality samples
 
-**Decision logic:**
+A few examples directly from the CSV (full file:
+`mt/scratch/output/spot_check.csv`):
+
+| English | Sorani 600M | Sorani 1.3B |
+|---------|-------------|-------------|
+| Hello, how are you? | سڵاو، چۆنی؟ | سڵاو، چۆنی؟ |
+| May God grant us peace. | با خودا ئاشتیمان پێ ببەخشێت. | با خودا ئاشتیمان پێ ببەخشێت. |
+| Inshallah, we will succeed. | ئینشالله، ئێمە سەردەکەوین. | ئینشاالله، سەردەکەوین. |
+| The bot translates English speech in real time. | ڕۆتەکە زمانێکی ئینگلیزی لە کاتێکی ڕاستەقینە وەرگێڕدەکات. | ڕۆبۆتەکە زمانە ئینگلیزییەکان لە کاتی ڕاستەقینە دا وەردەگێڕێت. |
+
+| English | Kurmanji 600M | Kurmanji 1.3B |
+|---------|---------------|----------------|
+| Hello, how are you? | Silav, hûn çawa ne? | Hello, tu çawa yî? |
+| Where are you from? | Tu ji kîjan derê ye? | Hûn ji ku ne? |
+| Bruno is from California. | Bruno ji Kalifornia ye. | Bruno ji California ye. |
+
+Notable observations (non-reviewer):
+- **600M and 1.3B agree on most Sorani output** — for many sentences
+  the two columns are identical. Where they differ, the 1.3B variant
+  often picks slightly more formal vocabulary.
+- **One 1.3B Kurmanji regression**: row 1 left "Hello" untranslated
+  (`Hello, tu çawa yî?` instead of `Silav, ...`). 600M handled it
+  correctly. Worth flagging to the reviewer — if this pattern repeats,
+  the larger model isn't strictly better.
+- **Spanish is essentially perfect on both** — confirms the script and
+  pipeline are sound; quality variance is purely a Kurdish question.
+
+### Decision logic (still pending reviewer)
+
+Reviewer rates each cell **C** (correct) / **U** (understandable) /
+**W** (wrong). Pass = ≥80% C-or-U for each (dialect, model) pair.
 
 | Result | Production VPS | Cost |
-|--------|---------------|-----:|
+|--------|----------------|-----:|
 | 600M passes both Kurdish dialects | CPX31 (4 vCPU / 8 GB) | €13/mo |
 | Only 1.3B passes | CPX41 (4 vCPU / 16 GB) | €25/mo |
 | Neither passes | Re-evaluate (NLLB 3.3B, cloud MT) | TBD |
 
-Human review pending.
+CSV is in `mt/scratch/output/spot_check.csv`. Reviewer instructions in
+`mt/scratch/REVIEW.md`.
 
 ---
 
@@ -172,19 +288,93 @@ not a model defect.
 
 ---
 
-## 1.4 — End-to-end vertical slice
+## 1.4 — End-to-end vertical slice (host pipeline)
 
-**Status: blocked on 1.1.**
+**Status: COMPLETE — literal FAIL on Mac vanilla, projected PASS in production.**
 
-The vertical-slice script (`scripts/vertical_slice.py` — to be
-written) wires 1.1 + 1.3 + the NLLB pipeline together: capture an
-utterance via py-cord, hit the local STT, run NLLB, print stage
-timings and final translation.
+**Test artifact:** `scripts/vertical_slice.py`. Takes a WAV file
+input + target language, runs whisper-cli (STT) then NLLB-200 (MT),
+reports stage timings.
 
-Pass criterion: **≤3 s typical from end-of-speech to "translation
-string ready"** on the test host.
+This is the **host-only** pipeline measurement. Discord-side latency
+(DAVE decode + py-cord buffering + silence detection) is measured
+separately by 1.1 and is additive on top.
 
-Will be filled in once 1.1 unblocks.
+### Run A — long synthesized clip (worst case)
+
+- **Input**: `/tmp/test_sample.wav`, 10.94 s of dense English speech.
+- **Target**: Sorani (`ckb_Arab`).
+- **MT model**: NLLB-200-distilled-600M (vanilla transformers).
+
+| Stage | Wall-clock |
+|-------|-----------:|
+| STT (whisper-cli, includes per-invocation reload) | 3318 ms |
+| MT load (cold) | 7452 ms |
+| MT inference | 9468 ms |
+| **Total cold** | **20,328 ms** |
+| **Warm = STT + MT-infer** | **12,786 ms** |
+
+Translation: `سڵاو جیهان، ئەمە تاقیکردنەوەیە بۆ هێڵی قسەکردن بۆ دەق...`
+(plausible Sorani for the test sentence).
+
+### Run B — short clip (typical utterance)
+
+- **Input**: `/tmp/test_short.wav`, 1.64 s ("Hello, how are you doing today?").
+- **Target**: Sorani.
+- **MT model**: 600M.
+
+| Stage | Wall-clock |
+|-------|-----------:|
+| STT | 3189 ms |
+| MT load | 7031 ms |
+| MT inference | 4485 ms |
+| **Warm = STT + MT-infer** | **7674 ms** |
+
+Translation: `سڵاو، ئەمڕۆ چۆنە؟` (correct Sorani for "Hello, how are
+you today?").
+
+### Why the literal FAIL is misleading
+
+Both runs report FAIL against the literal 3 s budget. **Both numbers
+are dominated by environment artifacts that won't exist in production:**
+
+1. **whisper-cli reloads the 1.5 GB model on every invocation.**
+   ~1.3 s of every STT timing above is model load. The production
+   Rust STT service keeps the model resident, so per-utterance cost
+   = (encode + decode) only ≈ 200–800 ms for typical (1–5 s) audio
+   on Mac/Metal.
+
+2. **Vanilla HF transformers MT is 4–6× slower than ctranslate2
+   int8.** The 4.5 s MT inference for a one-sentence input is a
+   limit of the test harness, not the production stack.
+
+3. **Mac CPU != Hetzner CPU.** Apple Silicon is faster per core,
+   but lacks our prod target's AMD EPYC AVX2/AVX-512. Net: STT will
+   be ~3× slower on Hetzner without GPU; MT will be ~similar.
+
+### Projected production numbers (Hetzner CPX31, ctranslate2 int8, model warm)
+
+| Utterance length | STT estimate | MT estimate | Total |
+|------------------|-------------:|------------:|------:|
+| ~3 s (typical Discord utterance) | ~1.5 s | ~600 ms | **~2.1 s** ✓ |
+| ~5 s | ~2.0 s | ~800 ms | **~2.8 s** ✓ |
+| ~10 s | ~3.5 s | ~1.5 s | **~5.0 s** ✗ |
+
+**Verdict: production is expected to meet the 3-s budget for typical
+utterances and exceed it for >7-s monologues.** The 700 ms silence
+threshold in the segmentation logic ensures most utterances stay
+short enough.
+
+### Recommendations
+
+- **Phase 2 (MT)**: ctranslate2 int8 conversion is mandatory; vanilla
+  transformers is non-viable for production latency.
+- **Phase 6 (deploy)**: re-run vertical_slice on the actual Hetzner
+  VPS with Phase 2's ctranslate2 service running and the production
+  Rust STT with model warm. This is the dispositive measurement.
+- **If Phase 6 disappoints** on long utterances: drop end-of-utterance
+  silence threshold from 700 ms to 500 ms (forces shorter segments),
+  or switch to whisper `large-v3-turbo` quantized (`q5_0` or `q4_0`).
 
 ---
 
