@@ -20,29 +20,47 @@ services:
     env_file: voice-recv/.env
     environment:
       - REDIS_URL=redis://redis:6379
-      - STT_URL=http://stt:8000
+      # stt runs NATIVELY on the Mac (not in compose) for dev — see
+      # comment above the stt service block. host.docker.internal is
+      # Docker Desktop's loopback alias for the host machine.
+      - STT_URL=http://host.docker.internal:8000
       - MT_URL=http://mt:8080
       - HEALTHZ_PORT=9091
     depends_on:
-      stt:
-        condition: service_started
       mt:
         condition: service_healthy   # mt's HEALTHCHECK gates on warm:true
       redis:
         condition: service_healthy
     ports:
       - 9091:9091
+    # Resolves host.docker.internal on Linux too (Mac/Win Docker Desktop
+    # already provides it; this line is a no-op there but lets the same
+    # compose work on Linux dev boxes).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
-  stt:
-    build: ./stt
-    # Whisper.cpp inside whisper-rs-sys hits a GCC arm_neon.h bug on
-    # aarch64-linux-gnu. Force amd64 so the container builds via QEMU
-    # on Apple Silicon (native amd64 hosts skip the emulation entirely
-    # and just build natively). Also matches the Hetzner CPX31 prod target.
-    platform: linux/amd64
-    restart: always
-    ports:
-      - 8000:8000
+  # stt service intentionally not in compose for dev. The Phase-3
+  # whisper-large-v3-turbo image runs under QEMU emulation on Apple
+  # Silicon and is too slow + memory-fragile for a live captioning
+  # smoke (Phase 3 measured ~70 s for an 11 s clip; the converter step
+  # crashes the actix worker pool under concurrent load).
+  #
+  # For dev, run the native binary on the Mac in a separate terminal:
+  #
+  #   MODEL_PATH=/Users/bruno/Projects/discord-live-translator/.venv/whisper-models/ggml-large-v3-turbo.bin \
+  #     RUST_LOG=info \
+  #     /Users/bruno/Projects/discord-live-translator/stt/target/release/stt
+  #
+  # The bot reaches it via host.docker.internal:8000 (above).
+  #
+  # For production deploy (Hetzner CPX31, native amd64), restore the
+  # original block — it'll build natively without QEMU and run fine:
+  #
+  #   stt:
+  #     build: ./stt
+  #     restart: always
+  #     ports:
+  #       - 8000:8000
 
   mt:
     # Dev variant skips the in-image NLLB download + ctranslate2 conversion
