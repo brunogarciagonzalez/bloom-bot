@@ -9,6 +9,21 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 #[macro_use]
 extern crate lazy_static;
 
+// Default initial-prompt biasing whisper toward the vocabulary used in
+// Rashad Khalifa's "Quran: The Final Testament" English translation.
+// This is the dominant register in WikiSubmission discussions, where
+// the bot is deployed. Override with the STT_INITIAL_PROMPT env var.
+//
+// Token budget for whisper initial prompts is ~244 tokens; this is ~110.
+const DEFAULT_INITIAL_PROMPT: &str = "A talk about the Quran: The Final Testament, \
+the English translation by Rashad Khalifa. Terms include GOD, Submission, Submitter, \
+Submitters, sura, ayah, verse, salat, zakat, hajj, Ramadan, Bismillah, Most Gracious, \
+Most Merciful, Code 19, Mathematical Miracle, Messenger of the Covenant. \
+Prophets Muhammad, Abraham, Moses, Jesus, Mary, Aaron, David, Solomon, Jacob, Joseph, \
+Adam, Noah, Lot, Ishmael, Job, Zachariah, John, Elias. Concepts: idol worship, \
+intercession, Satan, jinns, paradise, hell, hereafter, angels, righteous, righteousness, \
+Day of Judgment, scripture, revelation, covenant, Hadith, Sunna, monotheism.";
+
 lazy_static! {
     static ref WHISPER: WhisperContext = WhisperContext::new_with_params(
         env::var("MODEL_PATH")
@@ -17,6 +32,8 @@ lazy_static! {
         WhisperContextParameters::default()
     )
     .expect("failed to load model");
+    static ref INITIAL_PROMPT: String =
+        env::var("STT_INITIAL_PROMPT").unwrap_or_else(|_| DEFAULT_INITIAL_PROMPT.to_string());
 }
 
 async fn upload(mut payload: web::Payload) -> Result<String> {
@@ -33,10 +50,25 @@ async fn upload(mut payload: web::Payload) -> Result<String> {
         .map(|s| s as f32 / 32768.0)
         .collect();
 
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    // BeamSearch (beam_size=5) is the whisper.cpp default for accuracy.
+    // It's ~2x slower per request than Greedy{best_of:1}, but on the
+    // dev box (native amd64 stt binary on Apple Silicon) we still come
+    // in under 10s for typical 5-8s utterances, well within the
+    // bot-side 90s timeout.
+    let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+        beam_size: 5,
+        patience: -1.0,
+    });
     params.set_n_threads(cmp::min(4, num_cpus::get() as i32));
-    params.set_translate(true);
+    // set_translate(true) was on before; dropped because all input is
+    // already English (the bot pins target=spanish/arabic/sorani/
+    // kurmanji on the MT side, never STT). Translate-mode is
+    // pure overhead for English-in/English-out.
     params.set_language(Some("en"));
+    // Bias the decoder toward Khalifa-translation vocabulary; helps
+    // proper nouns + religious terms that whisper would otherwise
+    // mishear or normalize away.
+    params.set_initial_prompt(INITIAL_PROMPT.as_str());
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
