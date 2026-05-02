@@ -15,6 +15,15 @@ import {
   isTargetKey,
   type TargetKey,
 } from '../languages.js';
+import {
+  editMarkerToLanguageSwitched,
+  editMarkerToStopped,
+  postActivationMarker,
+} from '../render/activationMarker.js';
+import {
+  postAuditLine,
+  resolveCaptionsChannel,
+} from '../render/auditLog.js';
 import { sidecarJoin, sidecarLeave } from '../sidecar.js';
 import {
   getCaptionsStore,
@@ -130,6 +139,12 @@ const handleSetup = async (
     content: `Captions will be posted in <#${channel.id}>. Members can now run \`/captions on\`.`,
     ephemeral: true,
   });
+
+  await postAuditLine(
+    interaction.client,
+    interaction.guild,
+    `⚙ Captions channel set to <#${channel.id}> by <@${member.id}>.`,
+  );
 };
 
 // ---- /captions on ----------------------------------------------------------
@@ -231,11 +246,34 @@ const handleOn = async (
       },
       'language switched',
     );
+
+    const captionsChannel = await resolveCaptionsChannel(
+      interaction.client,
+      interaction.guild,
+    );
+    if (captionsChannel && updated.markerMessageId) {
+      await editMarkerToLanguageSwitched(
+        interaction.client,
+        interaction.guild,
+        captionsChannel,
+        updated.markerMessageId,
+        {
+          voiceChannelId: updated.voiceChannelId,
+          target,
+          activatedById: member.id,
+        },
+      );
+    }
+    await postAuditLine(
+      interaction.client,
+      interaction.guild,
+      `🔁 Language switched to ${TARGETS[target].icon} **${TARGETS[target].displayName}** by <@${member.id}>.`,
+    );
+
     await interaction.reply({
       content: `Switched captions to **${TARGETS[target].displayName}** ${TARGETS[target].icon}.`,
       ephemeral: true,
     });
-    // chunk 3 will edit the activation marker + post a public audit line
     return;
   }
 
@@ -255,12 +293,18 @@ const handleOn = async (
     return;
   }
 
+  const marker = await postActivationMarker(captionsChannel, {
+    voiceChannelId: memberVc,
+    target,
+    activatedById: member.id,
+  });
+
   const fresh: CaptionsActive = {
     voiceChannelId: memberVc,
     target,
     activatedBy: member.id,
     activatedAt: Date.now(),
-    markerMessageId: null, // chunk 3 fills this in after posting the marker
+    markerMessageId: marker?.id ?? null,
   };
   await store.setActive(interaction.guild.id, fresh);
   log.info(
@@ -269,12 +313,13 @@ const handleOn = async (
       vc: memberVc,
       target,
       by: member.id,
+      markerMessageId: fresh.markerMessageId,
     },
     'captions on',
   );
 
   await interaction.editReply(
-    `Captions on — translating English voice in <#${memberVc}> to **${TARGETS[target].displayName}** ${TARGETS[target].icon}.`,
+    `Captions on — see <#${captionsChannel.id}> for the live feed.`,
   );
 };
 
@@ -374,6 +419,20 @@ export const tearDownSession = async (
     },
     'captions off',
   );
-  // chunk 3 will: edit the marker to disable Stop button, post audit line.
-  void client; // silences unused-param warning until chunk 3 needs it
+
+  const captionsChannel = await resolveCaptionsChannel(client, guild);
+  if (captionsChannel && active.markerMessageId) {
+    await editMarkerToStopped(captionsChannel, active.markerMessageId, {
+      target: active.target,
+      stoppedById: meta.actorId,
+      reason: meta.reason,
+    });
+  }
+  const auditLine =
+    meta.reason === 'empty-vc'
+      ? '🛑 Captions stopped — voice channel is empty.'
+      : meta.actorId
+        ? `🛑 Captions stopped by <@${meta.actorId}>.`
+        : '🛑 Captions stopped.';
+  await postAuditLine(client, guild, auditLine);
 };
