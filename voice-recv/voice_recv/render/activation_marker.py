@@ -72,26 +72,52 @@ def _build_ended_embed(
 
 
 class StopCaptionsView(discord.ui.View):
-    """Click handler is wired in commands/captions.py (registered as a
-    persistent view at bot startup; see CaptionsBot.setup_hook).
+    """Persistent view (timeout=None + custom_id) for the live captions
+    session. Registered once at bot startup via bot.add_view(); discord.py
+    routes any button click with this custom_id back here, even after a
+    restart.
 
-    discord.py finds the right View by matching the custom_id on the
-    button — no per-message View registration needed."""
+    The actual auth + teardown logic lives in commands/captions.py
+    (handle_stop_button) so the slash command, the button, and the
+    empty-VC auto-stop all funnel through one teardown function. The
+    button method just resolves the manager off the bot and delegates."""
 
     def __init__(self) -> None:
         super().__init__(timeout=None)
 
+    @discord.ui.button(
+        label="Stop captions",
+        style=discord.ButtonStyle.danger,
+        custom_id=STOP_BUTTON_ID,
+    )
+    async def stop_button(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button,
+    ) -> None:
+        # Lazy import to break the activation_marker -> commands -> activation_marker cycle.
+        from ..commands.captions import handle_stop_button  # noqa: PLC0415
 
-def _stop_row(disabled: bool = False) -> discord.ui.View:
-    """Return a one-button row (custom_id matches StopCaptionsView's
-    button so persistent view dispatch finds the handler)."""
-    view = StopCaptionsView()
+        manager = getattr(interaction.client, "captions_manager", None)
+        if manager is None:
+            await interaction.response.send_message(
+                "Bot is still starting up. Try again in a moment.", ephemeral=True
+            )
+            return
+        _ = button  # signature-required, unused
+        await handle_stop_button(interaction, manager=manager)
+
+
+def _disabled_stop_row() -> discord.ui.View:
+    """For the marker-stopped state. Uses a unique custom_id so it won't
+    accidentally route to the persistent live-button handler."""
+    view = discord.ui.View(timeout=None)
     view.add_item(
         discord.ui.Button(
             label="Stop captions",
             style=discord.ButtonStyle.danger,
-            custom_id=STOP_BUTTON_ID,
-            disabled=disabled,
+            custom_id=STOP_BUTTON_ID + ":disabled",
+            disabled=True,
         )
     )
     return view
@@ -114,7 +140,7 @@ async def post_activation_marker(
                 target=target,
                 activated_by_id=activated_by_id,
             ),
-            view=_stop_row(disabled=False),
+            view=StopCaptionsView(),
             allowed_mentions=discord.AllowedMentions.none(),
         )
     except discord.HTTPException:
@@ -138,7 +164,7 @@ async def edit_marker_to_language_switched(
                 target=target,
                 activated_by_id=activated_by_id,
             ),
-            view=_stop_row(disabled=False),
+            view=StopCaptionsView(),
         )
     except (discord.NotFound, discord.HTTPException):
         log.warning(
@@ -162,7 +188,7 @@ async def edit_marker_to_stopped(
             embed=_build_ended_embed(
                 target=target, stopped_by_id=stopped_by_id, reason=reason
             ),
-            view=_stop_row(disabled=True),
+            view=_disabled_stop_row(),
         )
     except (discord.NotFound, discord.HTTPException):
         log.warning(

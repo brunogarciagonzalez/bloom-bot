@@ -447,16 +447,7 @@ def build_captions_group(*, manager: VoiceManager) -> app_commands.Group:
     return group
 
 
-def make_button_dispatcher(*, manager: VoiceManager):
-    """Returns the on_interaction handler for the persistent Stop button.
-    Closes over the manager because the button click can't be passed args."""
-
-    async def dispatch(interaction: discord.Interaction) -> None:
-        if not interaction.type.name == "component":
-            return
-        cid = interaction.data.get("custom_id") if interaction.data else None
-        if cid != STOP_BUTTON_ID:
-            return
-        await handle_stop_button(interaction, manager=manager)
-
-    return dispatch
+# Persistent Stop button dispatch is handled by StopCaptionsView's
+# @discord.ui.button decorator; no separate on_interaction handler
+# needed. The view delegates to handle_stop_button() above.
+_ = STOP_BUTTON_ID  # imported for re-export convenience

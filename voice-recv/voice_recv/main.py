@@ -1,8 +1,5 @@
-"""voice-recv sidecar entrypoint.
-
-Boots the discord.py gateway client, the FastAPI control-plane server,
-and the segmenter, all in a single asyncio event loop. SIGTERM/SIGINT
-trigger graceful teardown of any active VC sessions.
+"""Single-bot entrypoint: gateway client + slash commands + voice
+receive + segmenter + caption render, all in one asyncio loop.
 
 Run:
     .venv-dpy/bin/python -m voice_recv
@@ -14,18 +11,63 @@ import asyncio
 import logging
 import signal
 import sys
+from typing import Optional
 
 import discord
-import uvicorn
-from discord.ext import voice_recv  # noqa: F401  (registers the extension)
+from discord.ext import commands
 
 from . import dave_patch
-from .bot_client import BotClient
-from .env import get_settings
+from .commands.captions import build_captions_group, tear_down_session
+from .env import Settings, get_settings
 from .log_setup import setup as setup_logging
 from .manager import VoiceManager
-from .server import build_app
+from .mt_client import MtClient
+from .pipeline import CaptionsPipeline
+from .render.activation_marker import StopCaptionsView
+from .storage.captions import close_store, init_store
 from .stt_client import SttClient
+from .voice_state import register as register_voice_state
+
+
+class CaptionsBot(commands.Bot):
+    """Subclass that carries the runtime dependencies on instance
+    attributes, so the StopCaptionsView's persistent button handler
+    can resolve them via interaction.client without needing kwargs.
+    """
+
+    settings: Settings
+    captions_manager: VoiceManager
+    captions_pipeline: CaptionsPipeline
+    captions_stt: SttClient
+    captions_mt: MtClient
+
+    def __init__(self) -> None:
+        intents = discord.Intents.default()
+        intents.guilds = True
+        intents.voice_states = True
+        intents.members = False
+        intents.message_content = False
+        super().__init__(command_prefix="!", intents=intents)
+
+    async def setup_hook(self) -> None:
+        log = logging.getLogger("voice_recv.bot")
+        # Persistent view registration — must happen before the gateway
+        # delivers any button interaction.
+        self.add_view(StopCaptionsView())
+
+        # App command tree.
+        self.tree.add_command(build_captions_group(manager=self.captions_manager))
+        if self.settings.GUILD_ID:
+            guild = discord.Object(id=int(self.settings.GUILD_ID))
+            self.tree.copy_global_to(guild=guild)
+            synced = await self.tree.sync(guild=guild)
+            log.info("synced %d commands to guild=%s", len(synced), guild.id)
+        else:
+            synced = await self.tree.sync()
+            log.info("synced %d global commands (propagation up to ~1h)", len(synced))
+
+        # Voice state listener for empty-VC auto-stop.
+        register_voice_state(self, self.captions_manager, tear_down_session)
 
 
 async def amain() -> int:
@@ -34,46 +76,61 @@ async def amain() -> int:
     log = logging.getLogger("voice_recv.main")
 
     log.info(
-        "starting voice-recv sidecar | http=%s:%d stt=%s bot=%s gap_ms=%d cutoff_s=%.1f",
-        settings.HTTP_HOST,
-        settings.HTTP_PORT,
+        "starting captions bot | stt=%s mt=%s redis=%s gap_ms=%d cutoff_s=%.1f",
         settings.STT_URL,
-        settings.BOT_INGEST_URL,
+        settings.MT_URL,
+        settings.REDIS_URL,
         settings.PACKET_GAP_MS,
         settings.HARD_CUTOFF_S,
     )
 
-    # Load libopus + install the DAVE-aware AudioReader.callback. Must
-    # happen before any voice connection is attempted.
     dave_patch.apply(libopus_path=settings.LIBOPUS_PATH)
 
-    intents = discord.Intents.default()
-    intents.voice_states = True
-    intents.guilds = True
-    intents.members = False  # not needed; we pass user objects directly
-    client = discord.Client(intents=intents)
+    init_store(str(settings.REDIS_URL))
 
-    @client.event
+    bot = CaptionsBot()
+    bot.settings = settings
+    stt = SttClient(str(settings.STT_URL))
+    mt = MtClient(str(settings.MT_URL))
+    pipeline = CaptionsPipeline(bot=bot, mt=mt)
+    manager = VoiceManager(client=bot, settings=settings, stt=stt, pipeline=pipeline)
+    bot.captions_manager = manager
+    bot.captions_pipeline = pipeline
+    bot.captions_stt = stt
+    bot.captions_mt = mt
+
+    @bot.event
     async def on_ready() -> None:
         log.info(
             "gateway ready user=%s guilds=%d",
-            client.user.tag if client.user else "?",
-            len(client.guilds),
+            bot.user.name if bot.user else "?",
+            len(bot.guilds),
         )
 
-    stt = SttClient(str(settings.STT_URL))
-    bot = BotClient(str(settings.BOT_INGEST_URL), settings.SIDECAR_SHARED_SECRET)
-    manager = VoiceManager(client=client, settings=settings, stt=stt, bot=bot)
-    app = build_app(client=client, manager=manager, settings=settings)
+    healthz_server: Optional["uvicorn.Server"] = None  # type: ignore[name-defined]
+    healthz_task: Optional[asyncio.Task[None]] = None
+    if settings.HEALTHZ_PORT is not None:
+        import uvicorn
+        from fastapi import FastAPI
 
-    config = uvicorn.Config(
-        app,
-        host=settings.HTTP_HOST,
-        port=settings.HTTP_PORT,
-        log_config=None,  # we configured root logger above
-        access_log=False,  # too noisy; we have our own audit
-    )
-    server = uvicorn.Server(config)
+        app = FastAPI()
+
+        @app.get("/healthz")
+        async def healthz() -> dict:
+            return {
+                "ok": True,
+                "ready": bot.is_ready(),
+                "active_guilds": manager.active_guilds,
+            }
+
+        config = uvicorn.Config(
+            app,
+            host=settings.HEALTHZ_HOST,
+            port=settings.HEALTHZ_PORT,
+            log_config=None,
+            access_log=False,
+        )
+        healthz_server = uvicorn.Server(config)
 
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
@@ -86,48 +143,47 @@ async def amain() -> int:
         try:
             loop.add_signal_handler(sig_num, _signal_handler, sig_name)
         except NotImplementedError:
-            # Windows lacks add_signal_handler in some loops; fine for our targets.
             pass
 
-    bot_task = loop.create_task(client.start(settings.BOT_TOKEN), name="discord-gateway")
-    server_task = loop.create_task(server.serve(), name="fastapi-server")
+    bot_task = loop.create_task(bot.start(settings.BOT_TOKEN), name="discord-gateway")
+    tasks: set[asyncio.Task] = {bot_task}
+    if healthz_server is not None:
+        healthz_task = loop.create_task(healthz_server.serve(), name="fastapi-healthz")
+        tasks.add(healthz_task)
 
-    # Wait for either a signal or one of the tasks to die.
     stop_task = loop.create_task(stop.wait(), name="stop-signal")
-    done, pending = await asyncio.wait(
-        {bot_task, server_task, stop_task},
-        return_when=asyncio.FIRST_COMPLETED,
+
+    done, _pending = await asyncio.wait(
+        tasks | {stop_task}, return_when=asyncio.FIRST_COMPLETED
     )
 
     log.info("entering shutdown")
-    server.should_exit = True
-
+    if healthz_server is not None:
+        healthz_server.should_exit = True
     try:
         await manager.shutdown()
     except Exception:
         log.exception("manager shutdown failed")
-
-    if not client.is_closed():
+    if not bot.is_closed():
         try:
-            await client.close()
+            await bot.close()
         except Exception:
-            log.exception("client.close failed")
-
-    for task in (bot_task, server_task):
-        if not task.done():
-            task.cancel()
-    await asyncio.gather(bot_task, server_task, return_exceptions=True)
-
+            log.exception("bot.close failed")
     await stt.aclose()
-    await bot.aclose()
+    await mt.aclose()
+    await close_store()
 
-    # Surface the first exception, if any.
-    for task in done:
-        if task is stop_task:
+    for t in tasks:
+        if not t.done():
+            t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+    for t in done:
+        if t is stop_task:
             continue
-        exc = task.exception()
+        exc = t.exception()
         if exc is not None:
-            log.error("task %s exited with %s", task.get_name(), exc)
+            log.error("task %s exited with %s", t.get_name(), exc)
             return 1
     return 0
 
