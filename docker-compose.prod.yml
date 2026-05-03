@@ -1,35 +1,74 @@
+# Production compose — Hetzner CPX41 (8 vCPU, 16 GB) target. Tier-1
+# config bumps applied across all services to take advantage of the
+# extra cores + RAM headroom over local dev. See
+# documentations/12-handoff-2026-05-03.md §11.C for context.
+#
+# What's different from docker-compose.dev.yml:
+#   - bot.environment.ENV=production (drives bot's PACKET_GAP_MS=250
+#     and OPTIMISTIC_MT_CONCURRENCY=4 instead of dev's 400 and 2)
+#   - mt MT_INTRA_THREADS=8, MT_INTER_THREADS=4 (dev uses 6, 2)
+#   - stt is in compose (no QEMU on native amd64) with WHISPER_THREADS=8
+#     and ACTIX_WORKERS=4 (dev's native binary uses defaults 4 and 2)
+#   - mt builds from production Dockerfile (bakes converted model into
+#     image) instead of dev's bind-mount
+
 services:
   bot:
     build: ./voice-recv
     restart: always
     env_file: voice-recv/.env
     environment:
+      - ENV=production
       - REDIS_URL=redis://redis:6379
       - STT_URL=http://stt:8000
       - MT_URL=http://mt:8080
       - HEALTHZ_PORT=9091
     depends_on:
-      - stt
-      - mt
-      - redis
+      stt:
+        condition: service_started
+      mt:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - 9091:9091
 
   stt:
     build: ./stt
     restart: always
+    environment:
+      # Tier-1 bumps for CPX41. Defaults inside the binary are 2 / 4
+      # (sized for local dev). Read by stt/src/main.rs at startup.
+      - ACTIX_WORKERS=4
+      - WHISPER_THREADS=8
+    ports:
+      - 8000:8000
 
   mt:
     build: ./mt
     restart: always
-    # Healthcheck baked into mt/Dockerfile gates `depends_on: mt: condition: service_healthy`.
-    # Compose v3 doesn't honor that without enabling the deploy module, but the bot
-    # also waits for /health -> warm:true at its own startup gate.
+    environment:
+      - MT_MODEL_ID=facebook/nllb-200-distilled-1.3B
+      - MT_QUANT=int8
+      - MT_BEAM=2
+      # Tier-1 bumps for CPX41 — uses ~3-4 more GB RAM than dev (5.7 GB
+      # for 4 inter_threads × 1.3 GB model state). Fine on 16 GB box.
+      - MT_INTRA_THREADS=8
+      - MT_INTER_THREADS=4
+    # Healthcheck baked into mt/Dockerfile gates `depends_on: mt:
+    # condition: service_healthy`.
 
   redis:
     image: redis:alpine
-    command: redis-server
+    command: redis-server --appendonly yes
     restart: always
     volumes:
-      - redis:/data
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
 
 volumes:
-   redis:
+  redis_data:

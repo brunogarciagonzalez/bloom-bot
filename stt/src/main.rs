@@ -36,14 +36,32 @@ lazy_static! {
         env::var("STT_INITIAL_PROMPT").unwrap_or_else(|_| DEFAULT_INITIAL_PROMPT.to_string());
 }
 
-// Number of actix-web worker threads. Default is num_cpus, which on
-// Apple Silicon dev boxes is 8-12 — overkill for our throughput (we
-// peak at ~2 concurrent transcripts, gated by the bot's per-user FIFO).
-// Each worker also cold-loads its own ~400 MB whisper inference state
-// on its first request, so 10 workers means 10 cold-start tax to drain
-// before the pool is warm. Pinning to 2 means the pool warms up in 2
-// requests instead of 10 and trims peak RAM by ~3 GB.
-const ACTIX_WORKERS: usize = 2;
+// Two knobs that grow with the host. Defaults sized for local dev
+// (Apple Silicon, ~4 cores allocatable to stt). Production (Hetzner
+// CPX41 = 8 vCPU + 16 GB) overrides via env in docker-compose.prod.yml:
+//
+//   ACTIX_WORKERS         dev=2 | prod=4
+//     Number of actix-web worker threads. Each worker cold-loads its
+//     own ~400 MB whisper inference state on first request; pinning
+//     low keeps cold-start tax bounded. Production box has the cores
+//     and RAM headroom for 4.
+//
+//   WHISPER_THREADS       dev=4 | prod=8
+//     Threads per inference call (set_n_threads). whisper.cpp scales
+//     sublinearly past 4-6 threads; 8 is the sweet spot on CPX41.
+fn actix_workers() -> usize {
+    env::var("ACTIX_WORKERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2)
+}
+
+fn whisper_threads() -> i32 {
+    env::var("WHISPER_THREADS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| cmp::min(4, num_cpus::get() as i32))
+}
 
 fn build_params() -> FullParams<'static, 'static> {
     // BeamSearch with beam_size=3. Was 5 (whisper.cpp default); dropped
@@ -54,7 +72,7 @@ fn build_params() -> FullParams<'static, 'static> {
         beam_size: 3,
         patience: -1.0,
     });
-    params.set_n_threads(cmp::min(4, num_cpus::get() as i32));
+    params.set_n_threads(whisper_threads());
     // set_translate(true) was on before; dropped because all input is
     // already English (the bot pins target=spanish/arabic/sorani/
     // kurmanji on the MT side, never STT). Translate-mode is
@@ -144,10 +162,15 @@ async fn main() -> std::io::Result<()> {
 
     prewarm();
 
-    log::info!("Starting server at http://0.0.0.0:8000 (workers={ACTIX_WORKERS})");
+    let workers = actix_workers();
+    log::info!(
+        "Starting server at http://0.0.0.0:8000 (workers={workers}, whisper_threads={threads})",
+        workers = workers,
+        threads = whisper_threads(),
+    );
 
     HttpServer::new(move || App::new().service(web::resource("/").route(web::post().to(upload))))
-        .workers(ACTIX_WORKERS)
+        .workers(workers)
         .bind("0.0.0.0:8000")?
         .run()
         .await
