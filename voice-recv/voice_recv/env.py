@@ -53,8 +53,21 @@ class Settings(BaseSettings):
 
     # Hard ceiling for waiting on MT in optimistic mode. After this the
     # placeholder card is edited to "_translation failed_" so it doesn't
-    # sit in the loading state forever.
+    # sit in the loading state forever. NOTE: this counts from when the
+    # MT slot is acquired, not from when the utterance was captured.
+    # Queue wait at the OPTIMISTIC_MT_CONCURRENCY semaphore is
+    # unbounded — cards take longer to fill in under burst load, but
+    # they don't fail.
     OPTIMISTIC_MT_TIMEOUT_S: float = 30.0
+
+    # Bot-side cap on concurrent MT requests in optimistic mode. Should
+    # match the mt service's MT_INTER_THREADS so we don't queue
+    # requests at the httpx layer (where they hit the 60 s read
+    # timeout); instead the bot's own semaphore queues them and they
+    # wait without a deadline. With OPTIMISTIC_MT_CONCURRENCY=2 +
+    # MT_INTER_THREADS=2, one bot semaphore slot ↔ one mt worker —
+    # zero queueing at the network layer.
+    OPTIMISTIC_MT_CONCURRENCY: int = 2
 
     # ---- Misc -------------------------------------------------------------
     LOG_LEVEL: str = "INFO"

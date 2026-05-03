@@ -11,6 +11,15 @@ Two interchangeable pipelines, both implementing `process_transcript`:
   then edit it in place when MT completes (or times out). ~40%
   reduction in time-to-first-pixel; reader sees something within
   STT-only latency instead of STT+MT.
+  Backpressure: an internal asyncio.Semaphore (sized to
+  OPTIMISTIC_MT_CONCURRENCY, matched to mt's MT_INTER_THREADS) caps
+  concurrent MT calls. Excess fill-in tasks wait at the semaphore
+  without a deadline, so under burst load cards take longer to
+  fill in but don't fail with httpx timeouts (the failure mode
+  the un-paced version had under multi-speaker WikiSubmission
+  sessions). The OPTIMISTIC_MT_TIMEOUT_S deadline only starts
+  once a slot is acquired — it bounds the actual MT call, not
+  the queue wait.
 
 Selected at boot in main.py via the CAPTION_UX_MODE env var. Both
 share the same input contract (called by sink._process), so the sink
@@ -209,12 +218,21 @@ class OptimisticCaptionsPipeline:
     consumer awaits the placeholder POST (so cards land in capture
     order), but MT + edit happen as fire-and-forget tasks so a slow
     MT for utterance N doesn't delay the placeholder for N+1.
+
+    Concurrency control: fill-in tasks compete for slots in
+    self._mt_semaphore (sized to OPTIMISTIC_MT_CONCURRENCY). This
+    paces MT calls to mt's actual throughput so requests don't pile
+    up at the network layer and trigger httpx timeouts. Cards posted
+    during a burst wait their turn in-process; queue depth is
+    bounded only by how much speech the bot can ingest.
     """
 
     def __init__(self, *, bot: discord.Client, mt: MtClient) -> None:
         self._bot = bot
         self._mt = mt
-        self._mt_timeout_s = get_settings().OPTIMISTIC_MT_TIMEOUT_S
+        settings = get_settings()
+        self._mt_timeout_s = settings.OPTIMISTIC_MT_TIMEOUT_S
+        self._mt_semaphore = asyncio.Semaphore(settings.OPTIMISTIC_MT_CONCURRENCY)
         # Track in-flight fill-in tasks so we can drain on shutdown.
         self._inflight: set[asyncio.Task] = set()
 
@@ -274,24 +292,32 @@ class OptimisticCaptionsPipeline:
         post_ms: int,
     ) -> None:
         sentences = _split_sentences(english_text)
-        mt_start = time.monotonic()
         translated_text: Optional[str] = None
-        try:
-            translated_text = await asyncio.wait_for(
-                _translate_sentences(self._mt, sentences, target),
-                timeout=self._mt_timeout_s,
-            )
-        except asyncio.TimeoutError:
-            log.warning(
-                "mt translate timed out after %.1fs guild=%s target=%s text=%r",
-                self._mt_timeout_s,
-                guild_id,
-                target,
-                english_text,
-            )
-        except Exception:
-            log.exception("mt translate failed guild=%s target=%s", guild_id, target)
-        mt_ms = int((time.monotonic() - mt_start) * 1000)
+
+        # Wait for an MT slot. No deadline here — under burst load we
+        # want the queue to absorb the spike rather than fail. The
+        # OPTIMISTIC_MT_TIMEOUT_S deadline below only bounds the actual
+        # MT call once we've acquired the slot.
+        wait_start = time.monotonic()
+        async with self._mt_semaphore:
+            wait_ms = int((time.monotonic() - wait_start) * 1000)
+            mt_start = time.monotonic()
+            try:
+                translated_text = await asyncio.wait_for(
+                    _translate_sentences(self._mt, sentences, target),
+                    timeout=self._mt_timeout_s,
+                )
+            except asyncio.TimeoutError:
+                log.warning(
+                    "mt translate timed out after %.1fs guild=%s target=%s text=%r",
+                    self._mt_timeout_s,
+                    guild_id,
+                    target,
+                    english_text,
+                )
+            except Exception:
+                log.exception("mt translate failed guild=%s target=%s", guild_id, target)
+            mt_ms = int((time.monotonic() - mt_start) * 1000)
 
         if translated_text is None:
             await edit_caption_failed(
@@ -302,11 +328,12 @@ class OptimisticCaptionsPipeline:
             return
 
         log.info(
-            "caption guild=%s user=%s target=%s post_ms=%d mt_ms=%d sentences=%d en=%r tr=%r",
+            "caption guild=%s user=%s target=%s post_ms=%d wait_ms=%d mt_ms=%d sentences=%d en=%r tr=%r",
             guild_id,
             getattr(speaker, "id", "?"),
             target,
             post_ms,
+            wait_ms,
             mt_ms,
             len(sentences),
             english_text,
