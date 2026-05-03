@@ -16,9 +16,10 @@ calls, and embed posting all in one process. The Docker stack is
 four services: `bot` (Python; built from `voice-recv/`), `stt`,
 `mt`, `redis`.
 
-This is the `vc-captions-mvp` branch — a fork-and-gut rebuild of the
-upstream `wotschofsky/discord-live-translator`. **Do not push to `main`**;
-that's the frozen upstream snapshot. `git remote -v` should be empty.
+All active work lives on `main` and is mirrored to `vc-captions-mvp`.
+The GitHub remote is `git@github.com:brunogarciagonzalez/bloom-bot.git`
+(the original `wotschofsky/discord-live-translator` is no longer
+linked — this is now a standalone codebase, not a fork).
 
 ## Read these in order before doing real work
 
@@ -26,14 +27,19 @@ that's the frozen upstream snapshot. `git remote -v` should be empty.
    current state, architecture, dev workflow, runtime knobs reference,
    what to do next. **Read first.** (Supersedes 11-handoff.md, which is
    kept for history but covers the abandoned two-bot architecture.)
-2. [`documentations/08-scope-lock-in.md`](./documentations/08-scope-lock-in.md) —
+2. [`documentations/13-hetzner-deployment.md`](./documentations/13-hetzner-deployment.md) —
+   production deploy (Hetzner CPX41 in Ashburn). Hosting choice
+   rationale, full provisioning sequence, resume checklist for the
+   in-progress deploy, ops notes. **Read before touching anything
+   in production.**
+3. [`documentations/08-scope-lock-in.md`](./documentations/08-scope-lock-in.md) —
    what v1 actually is. Three top-of-file deviation banners override
    the original §10.
-3. [`documentations/10-de-risk-results.md`](./documentations/10-de-risk-results.md) —
+4. [`documentations/10-de-risk-results.md`](./documentations/10-de-risk-results.md) —
    what's empirically true (DAVE/NLLB/STT findings).
-4. [`documentations/09-mvp-implementation-plan.md`](./documentations/09-mvp-implementation-plan.md) —
+5. [`documentations/09-mvp-implementation-plan.md`](./documentations/09-mvp-implementation-plan.md) —
    phased build plan with current status banners.
-5. `git log --oneline main..HEAD` — what's been done.
+6. `git log --oneline -20` — what's been done.
 
 ## Architectural facts you can't relitigate without re-reading
 
@@ -92,7 +98,10 @@ Open work streams:
    all four; just `/captions on target:<lang>`.
 2. A/B testing the two caption UX modes (sync vs optimistic) with
    real users.
-3. Production deploy to Hetzner CPX31. See `12 §11.C`.
+3. Production deploy to Hetzner CPX41 in Ashburn — **in progress**.
+   Server provisioned and bootstrapped; repo cloned via deploy key;
+   stopped at scp the `.env` file + `docker compose build` + launch.
+   Resume checklist in `13-hetzner-deployment.md` §3.
 
 Don't start a new phase without the user's goahead.
 

@@ -11,10 +11,12 @@ Coqui TTS, LibreTranslate). This branch deletes that, replaces the MT
 engine with NLLB-200, swaps voice receive to a DAVE-aware Python
 sidecar, and emits text captions instead of synthesized speech.
 
-> **Branch warning.** Work happens on the `vc-captions-mvp` branch. The
-> `main` branch is the frozen upstream snapshot — don't push to it,
-> don't merge into it, don't add a remote that pushes to the upstream
-> repo. `git remote -v` should return nothing.
+> **Branching.** All active work lives on `main` (and is mirrored to
+> `vc-captions-mvp` for history). Both branches converge at the
+> latest commit on the GitHub remote
+> (`git@github.com:brunogarciagonzalez/bloom-bot.git`). The original
+> upstream repo (`wotschofsky/discord-live-translator`) is no longer
+> a remote — this is now a standalone codebase, not a fork.
 
 ## Status (2026-05-03)
 
@@ -26,11 +28,13 @@ sidecar, and emits text captions instead of synthesized speech.
 | 3 STT bump (whisper-large-v3-turbo, beam=3, prewarmed) | ✅ done |
 | 4 + 5 Unified Python bot (commands + voice receive + pipeline) | ✅ live in WikiSubmission, all 4 langs working |
 | 6 End-to-end docker-compose wire-up | ✅ done (dev) |
-| 7 Polish + production deploy | ⏳ in progress |
+| 7 Production deploy (Hetzner CPX41 / Ashburn) | ⏳ in progress — see `13-hetzner-deployment.md` §3 for resume checklist |
 
 The `documentations/` folder is the canonical record. Read
 [`documentations/12-handoff-2026-05-03.md`](./documentations/12-handoff-2026-05-03.md)
-first.
+first for architecture / dev workflow, and
+[`documentations/13-hetzner-deployment.md`](./documentations/13-hetzner-deployment.md)
+for the production deploy.
 
 ## Architecture
 
@@ -103,11 +107,43 @@ mt/test.sh                                                # once mt/ server is r
 PYTHONPATH=voice-recv .venv-dpy/bin/python -m voice_recv  # the unified bot
 ```
 
+## Production deploy
+
+Live target: **Hetzner CPX41** (8 vCPU AMD, 16 GB) in **Ashburn, VA**,
+$47/mo. Hosting choice rationale + the full provisioning sequence
++ resume checklist in
+[`documentations/13-hetzner-deployment.md`](./documentations/13-hetzner-deployment.md).
+
+### Ingress to the box
+
+```bash
+ssh root@<server-ip>
+```
+
+The IP is on the server detail page in https://console.hetzner.cloud
+(intentionally not committed to the repo). Auth is SSH-key only; password
+auth is disabled. The Mac key registered at server-create time is
+`~/.ssh/id_ed25519`.
+
+The deployed code lives at `/opt/bloom-bot` on the server. The compose
+stack runs from there:
+
+```bash
+cd /opt/bloom-bot
+docker compose -f docker-compose.prod.yml ps               # status
+docker compose -f docker-compose.prod.yml logs -f bot      # tail bot logs
+git pull origin main && docker compose -f docker-compose.prod.yml \
+    build bot && docker compose -f docker-compose.prod.yml up -d bot
+                                                           # redeploy bot only
+```
+
 ## Documentation map
 
 ```
 documentations/
-├── 11-handoff.md                ← Read this first
+├── 13-hetzner-deployment.md     ← Production deploy (read for ops)
+├── 12-handoff-2026-05-03.md     ← Architecture + dev workflow (read first)
+├── 11-handoff.md                ← Superseded by 12 (kept for history)
 ├── 08-scope-lock-in.md          ← What v1 actually is
 ├── 09-mvp-implementation-plan.md ← Phased build plan with status
 ├── 10-de-risk-results.md        ← Empirical findings from Phase 1
