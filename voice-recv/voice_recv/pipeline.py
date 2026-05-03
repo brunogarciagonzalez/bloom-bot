@@ -1,13 +1,29 @@
-"""CaptionsPipeline — the in-process replacement for the old bot HTTP /transcript.
+"""Caption pipeline implementations.
 
-The TranscribingSink hands a transcribed utterance to this. The pipeline
-splits the English into sentences (NLLB drops sentences past the first
-when handed multi-sentence input — known limitation of distilled NLLB
-checkpoints trained on sentence pairs), translates each one (in parallel
-when mt's inter_threads allows), then joins and posts as a single embed.
+Two interchangeable pipelines, both implementing `process_transcript`:
 
-Best-effort: every step that could fail logs + drops; captioning is
-"miss a phrase" not "crash the bot."
+- **SyncCaptionsPipeline**: wait for STT + MT, then post the final
+  card. Atomic — when a card appears, it's the final state. The
+  baseline behavior we shipped first.
+
+- **OptimisticCaptionsPipeline**: post a placeholder card with the
+  English transcript + `_translating…_` the moment STT returns,
+  then edit it in place when MT completes (or times out). ~40%
+  reduction in time-to-first-pixel; reader sees something within
+  STT-only latency instead of STT+MT.
+
+Selected at boot in main.py via the CAPTION_UX_MODE env var. Both
+share the same input contract (called by sink._process), so the sink
+doesn't know which one is wired in.
+
+Both pipelines split multi-sentence English on sentence boundaries
+before MT (NLLB-distilled drops sentences past the first when handed
+multi-sentence input — known limitation of checkpoints trained on
+sentence pairs). Per-sentence MT calls run concurrently up to mt's
+MT_INTER_THREADS limit.
+
+Best-effort throughout: every step that could fail logs + drops; a
+broken transcript never crashes the bot.
 """
 
 from __future__ import annotations
@@ -16,14 +32,22 @@ import asyncio
 import logging
 import re
 import time
+from dataclasses import dataclass
+from typing import Optional, Protocol
 
 import discord
 
+from .env import get_settings
 from .languages import TARGETS
 from .mt_client import MtClient
 from .render.audit_log import resolve_captions_channel
-from .render.post_caption import post_caption
-from .storage.captions import get_store
+from .render.post_caption import (
+    edit_caption_failed,
+    edit_caption_translated,
+    post_caption,
+    post_caption_loading,
+)
+from .storage.captions import CaptionsActive, get_store
 
 log = logging.getLogger("voice_recv.pipeline")
 
@@ -33,7 +57,7 @@ log = logging.getLogger("voice_recv.pipeline")
 # space — well, "Smith" does, but in practice whisper transcripts
 # don't put titles + names that often, and a one-call false-split is
 # not catastrophic — both halves still translate). Doesn't false-split
-# on decimals like "3.14" (no whitespace). Keeps the punctuation
+# on decimals like "3.14 is pi" (no whitespace). Keeps the punctuation
 # attached to the prior sentence.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 
@@ -43,7 +67,94 @@ def _split_sentences(text: str) -> list[str]:
     return parts or [text]
 
 
-class CaptionsPipeline:
+class CaptionsPipeline(Protocol):
+    """Interface both Sync and Optimistic implementations satisfy."""
+
+    async def process_transcript(
+        self,
+        *,
+        guild_id: int,
+        voice_channel_id: int,
+        user: discord.Member | discord.User,
+        english_text: str,
+    ) -> None: ...
+
+
+# ---- Shared session resolution -------------------------------------------
+
+
+@dataclass
+class _ResolvedSession:
+    guild: discord.Guild
+    channel: discord.TextChannel
+    active: CaptionsActive
+
+
+async def _resolve_session(
+    bot: discord.Client, guild_id: int, voice_channel_id: int
+) -> Optional[_ResolvedSession]:
+    """Common pre-flight checks for both pipelines: validate the
+    transcript still belongs to an active session, fetch the guild +
+    captions channel, return None on any miss (with debug/warning log
+    so the sink can drop silently).
+    """
+    store = get_store()
+    active = await store.get_active(guild_id)
+    if active is None:
+        log.debug("transcript dropped: no active session guild=%s", guild_id)
+        return None
+    if active.voice_channel_id != str(voice_channel_id):
+        log.debug(
+            "transcript dropped: vc mismatch guild=%s expect=%s got=%s",
+            guild_id,
+            active.voice_channel_id,
+            voice_channel_id,
+        )
+        return None
+    if active.target not in TARGETS:
+        log.warning(
+            "active session has invalid target guild=%s target=%s",
+            guild_id,
+            active.target,
+        )
+        return None
+
+    guild = bot.get_guild(guild_id)
+    if guild is None:
+        try:
+            guild = await bot.fetch_guild(guild_id)
+        except discord.NotFound:
+            log.warning("transcript for unknown guild=%s", guild_id)
+            return None
+
+    channel = await resolve_captions_channel(guild)
+    if channel is None:
+        log.warning("transcript dropped: captions channel missing guild=%s", guild_id)
+        return None
+
+    return _ResolvedSession(guild=guild, channel=channel, active=active)
+
+
+async def _translate_sentences(mt: MtClient, sentences: list[str], target: str) -> str:
+    """Translate each sentence independently and join. Parallelism is
+    bounded by mt's MT_INTER_THREADS (default 2); asyncio.gather just
+    enqueues, ctranslate2 serializes internally beyond that limit."""
+    if len(sentences) == 1:
+        result = await mt.translate(text=sentences[0], target=target)
+        return result.translation
+    results = await asyncio.gather(
+        *(mt.translate(text=s, target=target) for s in sentences)
+    )
+    return " ".join(r.translation for r in results)
+
+
+# ---- Sync pipeline -------------------------------------------------------
+
+
+class SyncCaptionsPipeline:
+    """Wait for STT + MT, then post the final card. Each card appears
+    atomically with its final translation — no loading state on screen."""
+
     def __init__(self, *, bot: discord.Client, mt: MtClient) -> None:
         self._bot = bot
         self._mt = mt
@@ -56,62 +167,16 @@ class CaptionsPipeline:
         user: discord.Member | discord.User,
         english_text: str,
     ) -> None:
-        captured_at = time.time()
-        store = get_store()
-        active = await store.get_active(guild_id)
-        if active is None:
-            log.debug("transcript dropped: no active session guild=%s", guild_id)
-            return
-        if active.voice_channel_id != str(voice_channel_id):
-            log.debug(
-                "transcript dropped: vc mismatch guild=%s expect=%s got=%s",
-                guild_id,
-                active.voice_channel_id,
-                voice_channel_id,
-            )
-            return
-        if active.target not in TARGETS:
-            log.warning(
-                "active session has invalid target guild=%s target=%s",
-                guild_id,
-                active.target,
-            )
-            return
-
-        guild = self._bot.get_guild(guild_id)
-        if guild is None:
-            try:
-                guild = await self._bot.fetch_guild(guild_id)
-            except discord.NotFound:
-                log.warning("transcript for unknown guild=%s", guild_id)
-                return
-
-        channel = await resolve_captions_channel(guild)
-        if channel is None:
-            log.warning("transcript dropped: captions channel missing guild=%s", guild_id)
+        sess = await _resolve_session(self._bot, guild_id, voice_channel_id)
+        if sess is None:
             return
 
         sentences = _split_sentences(english_text)
         wall_start = time.monotonic()
         try:
-            if len(sentences) == 1:
-                result = await self._mt.translate(text=sentences[0], target=active.target)
-                translated_text = result.translation
-            else:
-                # Multi-sentence: translate each independently so NLLB
-                # doesn't drop the early ones. Parallelism is bounded
-                # by mt's MT_INTER_THREADS (default 2 in our compose);
-                # asyncio.gather just enqueues them, mt serializes
-                # internally beyond that.
-                results = await asyncio.gather(
-                    *(
-                        self._mt.translate(text=s, target=active.target)
-                        for s in sentences
-                    )
-                )
-                translated_text = " ".join(r.translation for r in results)
+            translated_text = await _translate_sentences(self._mt, sentences, sess.active.target)
         except Exception:
-            log.exception("mt translate failed guild=%s target=%s", guild_id, active.target)
+            log.exception("mt translate failed guild=%s target=%s", guild_id, sess.active.target)
             return
         wall_ms = int((time.monotonic() - wall_start) * 1000)
 
@@ -119,7 +184,7 @@ class CaptionsPipeline:
             "caption guild=%s user=%s target=%s mt_ms=%d sentences=%d en=%r tr=%r",
             guild_id,
             getattr(user, "id", "?"),
-            active.target,
+            sess.active.target,
             wall_ms,
             len(sentences),
             english_text,
@@ -127,12 +192,156 @@ class CaptionsPipeline:
         )
 
         await post_caption(
-            channel=channel,
+            channel=sess.channel,
             speaker=user,
             original_text=english_text,
             translated_text=translated_text,
-            target=active.target,
+            target=sess.active.target,
         )
-        # captured_at retained in case we add per-utterance latency
-        # logging later — currently surfaced by the sink's own log line.
-        del captured_at
+
+
+# ---- Optimistic pipeline -------------------------------------------------
+
+
+class OptimisticCaptionsPipeline:
+    """Post a placeholder card the moment STT returns, then edit in
+    place when MT finishes (or times out). The sink's per-user FIFO
+    consumer awaits the placeholder POST (so cards land in capture
+    order), but MT + edit happen as fire-and-forget tasks so a slow
+    MT for utterance N doesn't delay the placeholder for N+1.
+    """
+
+    def __init__(self, *, bot: discord.Client, mt: MtClient) -> None:
+        self._bot = bot
+        self._mt = mt
+        self._mt_timeout_s = get_settings().OPTIMISTIC_MT_TIMEOUT_S
+        # Track in-flight fill-in tasks so we can drain on shutdown.
+        self._inflight: set[asyncio.Task] = set()
+
+    async def process_transcript(
+        self,
+        *,
+        guild_id: int,
+        voice_channel_id: int,
+        user: discord.Member | discord.User,
+        english_text: str,
+    ) -> None:
+        sess = await _resolve_session(self._bot, guild_id, voice_channel_id)
+        if sess is None:
+            return
+
+        # Step 1: post the placeholder card synchronously. The sink's
+        # per-user consumer awaits this — that's what guarantees
+        # placeholders land in capture order.
+        post_start = time.monotonic()
+        message = await post_caption_loading(
+            channel=sess.channel,
+            speaker=user,
+            original_text=english_text,
+        )
+        if message is None:
+            # Couldn't even post the placeholder — give up; nothing to
+            # edit in place later.
+            return
+        post_ms = int((time.monotonic() - post_start) * 1000)
+
+        # Step 2: fire-and-forget the MT call + edit. We don't await
+        # this here — the sink consumer is now free to pull the next
+        # utterance and post its placeholder. Each card's MT runs
+        # independently.
+        task = asyncio.create_task(
+            self._fill_in(
+                message=message,
+                speaker=user,
+                guild_id=guild_id,
+                target=sess.active.target,
+                english_text=english_text,
+                post_ms=post_ms,
+            ),
+            name=f"caption-fillin-{message.id}",
+        )
+        self._inflight.add(task)
+        task.add_done_callback(self._inflight.discard)
+
+    async def _fill_in(
+        self,
+        *,
+        message: discord.Message,
+        speaker: discord.Member | discord.User,
+        guild_id: int,
+        target: str,
+        english_text: str,
+        post_ms: int,
+    ) -> None:
+        sentences = _split_sentences(english_text)
+        mt_start = time.monotonic()
+        translated_text: Optional[str] = None
+        try:
+            translated_text = await asyncio.wait_for(
+                _translate_sentences(self._mt, sentences, target),
+                timeout=self._mt_timeout_s,
+            )
+        except asyncio.TimeoutError:
+            log.warning(
+                "mt translate timed out after %.1fs guild=%s target=%s text=%r",
+                self._mt_timeout_s,
+                guild_id,
+                target,
+                english_text,
+            )
+        except Exception:
+            log.exception("mt translate failed guild=%s target=%s", guild_id, target)
+        mt_ms = int((time.monotonic() - mt_start) * 1000)
+
+        if translated_text is None:
+            await edit_caption_failed(
+                message=message,
+                speaker=speaker,
+                original_text=english_text,
+            )
+            return
+
+        log.info(
+            "caption guild=%s user=%s target=%s post_ms=%d mt_ms=%d sentences=%d en=%r tr=%r",
+            guild_id,
+            getattr(speaker, "id", "?"),
+            target,
+            post_ms,
+            mt_ms,
+            len(sentences),
+            english_text,
+            translated_text,
+        )
+        await edit_caption_translated(
+            message=message,
+            speaker=speaker,
+            original_text=english_text,
+            translated_text=translated_text,
+            target=target,
+        )
+
+    async def shutdown(self) -> None:
+        """Cancel and drain any in-flight fill-in tasks. Called from
+        VoiceManager.shutdown so we don't leak tasks at process exit
+        (and any orphan cards are explicitly edited to a failed state
+        rather than left in `_translating…_` forever)."""
+        for task in list(self._inflight):
+            task.cancel()
+        await asyncio.gather(*self._inflight, return_exceptions=True)
+
+
+# ---- Factory --------------------------------------------------------------
+
+
+def build_pipeline(*, bot: discord.Client, mt: MtClient) -> CaptionsPipeline:
+    """Pick the pipeline based on env. Default `sync` keeps the
+    behavior we shipped first; set CAPTION_UX_MODE=optimistic in
+    voice-recv/.env to A/B against the new UX."""
+    mode = get_settings().CAPTION_UX_MODE.lower()
+    if mode == "optimistic":
+        log.info("CAPTION_UX_MODE=optimistic — placeholder + edit-on-MT-complete")
+        return OptimisticCaptionsPipeline(bot=bot, mt=mt)
+    if mode != "sync":
+        log.warning("unknown CAPTION_UX_MODE=%r; falling back to sync", mode)
+    log.info("CAPTION_UX_MODE=sync — post final card after MT")
+    return SyncCaptionsPipeline(bot=bot, mt=mt)

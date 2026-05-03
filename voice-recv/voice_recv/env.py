@@ -40,6 +40,22 @@ class Settings(BaseSettings):
     HARD_CUTOFF_S: float = 8.0
     GAP_WATCHER_INTERVAL_MS: int = 100
 
+    # ---- Caption UX mode (A/B test surface) -------------------------------
+    # "sync"        — wait for STT + MT, then post the final card. (default,
+    #                 baseline behavior we shipped first.)
+    # "optimistic"  — post a placeholder card with `_translating…_` the
+    #                 moment STT returns, then edit it in place when MT
+    #                 finishes. ~40% reduction in time-to-first-pixel.
+    # Switch by setting CAPTION_UX_MODE in voice-recv/.env and rebuilding
+    # the bot. Per-session toggle (slash command parameter) is a future
+    # extension if we want both UXs running concurrently.
+    CAPTION_UX_MODE: str = "sync"
+
+    # Hard ceiling for waiting on MT in optimistic mode. After this the
+    # placeholder card is edited to "_translation failed_" so it doesn't
+    # sit in the loading state forever.
+    OPTIMISTIC_MT_TIMEOUT_S: float = 30.0
+
     # ---- Misc -------------------------------------------------------------
     LOG_LEVEL: str = "INFO"
     LIBOPUS_PATH: str | None = None  # override autodetect

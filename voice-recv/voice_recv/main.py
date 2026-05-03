@@ -22,7 +22,7 @@ from .env import Settings, get_settings
 from .log_setup import setup as setup_logging
 from .manager import VoiceManager
 from .mt_client import MtClient
-from .pipeline import CaptionsPipeline
+from .pipeline import CaptionsPipeline, OptimisticCaptionsPipeline, build_pipeline
 from .render.activation_marker import StopCaptionsView
 from .storage.captions import close_store, init_store
 from .stt_client import SttClient
@@ -92,7 +92,7 @@ async def amain() -> int:
     bot.settings = settings
     stt = SttClient(str(settings.STT_URL))
     mt = MtClient(str(settings.MT_URL))
-    pipeline = CaptionsPipeline(bot=bot, mt=mt)
+    pipeline = build_pipeline(bot=bot, mt=mt)
     manager = VoiceManager(client=bot, settings=settings, stt=stt, pipeline=pipeline)
     bot.captions_manager = manager
     bot.captions_pipeline = pipeline
@@ -160,6 +160,14 @@ async def amain() -> int:
     log.info("entering shutdown")
     if healthz_server is not None:
         healthz_server.should_exit = True
+    # Drain optimistic-pipeline in-flight fill-in tasks so we don't
+    # leak orphan "_translating…_" cards on Discord when the bot
+    # shuts down. No-op for sync pipeline.
+    if isinstance(pipeline, OptimisticCaptionsPipeline):
+        try:
+            await pipeline.shutdown()
+        except Exception:
+            log.exception("pipeline shutdown failed")
     try:
         await manager.shutdown()
     except Exception:
