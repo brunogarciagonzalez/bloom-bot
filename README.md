@@ -16,20 +16,21 @@ sidecar, and emits text captions instead of synthesized speech.
 > don't merge into it, don't add a remote that pushes to the upstream
 > repo. `git remote -v` should return nothing.
 
-## Status (2026-05-02)
+## Status (2026-05-03)
 
 | Phase | Status |
 |-------|--------|
 | 0 Foundation | ✅ done |
-| 1 De-risk gate (DAVE / NLLB / STT) | ✅ pass (modulo Kurdish reviewer) |
-| 2 MT service (NLLB-200 + ctranslate2) | ✅ done |
-| 3 STT bump (whisper-large-v3-turbo) | ✅ code complete (prod perf TBD) |
-| 4 + 5 Unified Python bot (commands + voice receive + pipeline) | ✅ code complete (pending live smoke) |
-| 6 End-to-end wire-up | |
-| 7 Polish & ship | |
+| 1 De-risk gate (DAVE / NLLB / STT) | ✅ pass |
+| 2 MT service (NLLB-200 1.3B int8 ctranslate2) | ✅ done |
+| 3 STT bump (whisper-large-v3-turbo, beam=3, prewarmed) | ✅ done |
+| 4 + 5 Unified Python bot (commands + voice receive + pipeline) | ✅ live in WikiSubmission, all 4 langs working |
+| 6 End-to-end docker-compose wire-up | ✅ done (dev) |
+| 7 Polish + production deploy | ⏳ in progress |
 
 The `documentations/` folder is the canonical record. Read
-[`documentations/11-handoff.md`](./documentations/11-handoff.md) first.
+[`documentations/12-handoff-2026-05-03.md`](./documentations/12-handoff-2026-05-03.md)
+first.
 
 ## Architecture
 

@@ -22,10 +22,13 @@ that's the frozen upstream snapshot. `git remote -v` should be empty.
 
 ## Read these in order before doing real work
 
-1. [`documentations/11-handoff.md`](./documentations/11-handoff.md) —
-   current state, dev env, what to do next. **Read first.**
+1. [`documentations/12-handoff-2026-05-03.md`](./documentations/12-handoff-2026-05-03.md) —
+   current state, architecture, dev workflow, runtime knobs reference,
+   what to do next. **Read first.** (Supersedes 11-handoff.md, which is
+   kept for history but covers the abandoned two-bot architecture.)
 2. [`documentations/08-scope-lock-in.md`](./documentations/08-scope-lock-in.md) —
-   what v1 actually is.
+   what v1 actually is. Three top-of-file deviation banners override
+   the original §10.
 3. [`documentations/10-de-risk-results.md`](./documentations/10-de-risk-results.md) —
    what's empirically true (DAVE/NLLB/STT findings).
 4. [`documentations/09-mvp-implementation-plan.md`](./documentations/09-mvp-implementation-plan.md) —
@@ -34,22 +37,33 @@ that's the frozen upstream snapshot. `git remote -v` should be empty.
 
 ## Architectural facts you can't relitigate without re-reading
 
-- **Receive sidecar is discord.py 2.7+ + davey + a 30-line DAVE-decrypt
-  monkey-patch on `discord-ext-voice-recv`.** py-cord 2.7.2 was tried
-  and ruled out (no DAVE in source; close 4017 on every voice WS).
-  Empirical proof in `10` §1.1; working scratch implementation in
-  `voice-recv/scratch/smoke_dpy.py`.
-- **MT is NLLB-200-distilled-600M via ctranslate2 int8** behind a
-  FastAPI service in `mt/`. `POST /translate` + `GET /health`. Same
-  model serves all 200 NLLB languages.
-- **STT is whisper-large-v3-turbo** in the existing Rust `stt/` service.
-  Image built for `linux/amd64` in Phase 3.
+- **The bot is one Python process.** discord.py 2.7+ + davey + a
+  30-line DAVE-decrypt monkey-patch on `discord-ext-voice-recv`.
+  py-cord 2.7.2 was tried and ruled out (no DAVE in source; close 4017
+  on every voice WS). Empirical proof in `10` §1.1; productionized
+  patch in `voice-recv/voice_recv/dave_patch.py`.
+- **MT is NLLB-200-distilled-1.3B via ctranslate2 int8** (was 600M
+  early in Phase 5; bumped after live testing). FastAPI service in
+  `mt/`. `POST /translate` + `GET /health`. **Single model serves all
+  200 NLLB languages** including all four v1 targets — no per-language
+  model downloads.
+- **STT is whisper-large-v3-turbo** in the Rust `stt/` service.
+  In dev, runs as a NATIVE Mac binary via `./stt/run-dev.sh` (NOT in
+  compose) because QEMU emulation makes the linux/amd64 image
+  ~15-20× too slow on Apple Silicon. In prod (native amd64) the
+  compose service applies.
 - **Two Python venvs deliberately**: `.venv/` (shared, has py-cord +
   torch + ctranslate2 + fastapi) and `.venv-dpy/` (discord.py + the
   bot's deps; the two libraries collide on the `discord` namespace
   so they cannot coexist in one venv).
-- **`voice-recv/.env` is gitignored.** Holds the bot token + service
-  URLs. Template at `voice-recv/.env.example`.
+- **`voice-recv/.env` is gitignored.** Holds the bot token + all
+  runtime knobs (CAPTION_UX_MODE, PACKET_GAP_MS, LOG_LEVEL, etc).
+  Template at `voice-recv/.env.example`. Full knob reference in
+  `12-handoff-2026-05-03.md` §7.
+- **Two caption UX modes ship side-by-side**, swappable via
+  `CAPTION_UX_MODE` env var (default `sync`; `optimistic` posts a
+  placeholder card on STT and edits to final on MT). User is A/B
+  testing — don't remove either without explicit goahead.
 
 ## Working style
 
@@ -70,9 +84,17 @@ that's the frozen upstream snapshot. `git remote -v` should be empty.
 
 ## What's next
 
-Phase 6 — End-to-end docker-compose wire-up + live smoke in
-WikiSubmission. See `09 §Phase 6`. Don't start without the user's
-goahead.
+Live in WikiSubmission and working for all four target languages.
+Open work streams:
+
+1. Native-speaker quality review for Sorani / Kurmanji / Arabic
+   translations — the user is testing tomorrow. Same model handles
+   all four; just `/captions on target:<lang>`.
+2. A/B testing the two caption UX modes (sync vs optimistic) with
+   real users.
+3. Production deploy to Hetzner CPX31. See `12 §11.C`.
+
+Don't start a new phase without the user's goahead.
 
 > **2026-05-02 deviation: Phase 4 + Phase 5 merged into a single
 > Python bot.** The original plan was a Node bot (Phase 4) talking

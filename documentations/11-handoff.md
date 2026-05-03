@@ -1,5 +1,13 @@
 # 11 — Handoff
 
+> ⚠️ **SUPERSEDED by [`12-handoff-2026-05-03.md`](./12-handoff-2026-05-03.md)**.
+> This file captured the project at the end of the Phase-4-and-5
+> Node-bot-plus-sidecar build, before they were thrown out and
+> re-implemented as a single Python bot. Most of the architectural
+> claims here (two services, HMAC auth, two Discord identities) are
+> historically correct but no longer match the running system. Open
+> 12 for the current state.
+
 > _"And whoever taught me a letter, I am his slave."_ — al-Imam Ali
 
 **You are a new LLM context (or a human on a new machine) picking up
