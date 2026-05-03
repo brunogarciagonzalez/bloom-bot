@@ -2,13 +2,19 @@
 
 Loaded once at startup; shared by the gateway client, slash command
 handlers, voice state listener, and the segmenter pipeline.
+
+Some knobs have ENV-aware defaults — they take different values when
+ENV=local (dev on Apple Silicon) vs ENV=production (Hetzner CPX41).
+Explicit env-var values for any individual knob always win; the
+ENV-aware logic only fills in defaults that weren't otherwise set.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field, HttpUrl, RedisDsn
+from pydantic import Field, HttpUrl, RedisDsn, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,8 +41,20 @@ class Settings(BaseSettings):
     HEALTHZ_HOST: str = "0.0.0.0"
     HEALTHZ_PORT: int | None = None
 
+    # ---- Deployment environment ------------------------------------------
+    # `local`      = Apple Silicon dev box; conservative defaults sized for
+    #                Mac CPU + a single mt concurrency slot.
+    # `production` = Hetzner CPX41-class (8 vCPU, 16 GB) with the tier-1
+    #                config bumps that take advantage of the extra cores.
+    # Explicit env-var values for any individual knob below still win — ENV
+    # only fills in defaults.
+    ENV: Literal["local", "production"] = "local"
+
     # ---- Utterance segmentation tunables (per 09 §5.4) --------------------
-    PACKET_GAP_MS: int = 200
+    # PACKET_GAP_MS env-aware: local=400 (slower mt, tolerate inter-word
+    # pauses to coalesce utterances), production=250 (mt has headroom,
+    # faster reaction time worth the marginal extra fragmentation).
+    PACKET_GAP_MS: int | None = None
     HARD_CUTOFF_S: float = 8.0
     GAP_WATCHER_INTERVAL_MS: int = 100
 
@@ -64,14 +82,32 @@ class Settings(BaseSettings):
     # match the mt service's MT_INTER_THREADS so we don't queue
     # requests at the httpx layer (where they hit the 60 s read
     # timeout); instead the bot's own semaphore queues them and they
-    # wait without a deadline. With OPTIMISTIC_MT_CONCURRENCY=2 +
-    # MT_INTER_THREADS=2, one bot semaphore slot ↔ one mt worker —
-    # zero queueing at the network layer.
-    OPTIMISTIC_MT_CONCURRENCY: int = 2
+    # wait without a deadline. ENV-aware: local=2 (matches dev mt
+    # MT_INTER_THREADS=2), production=4 (matches prod CPX41 mt
+    # MT_INTER_THREADS=4).
+    OPTIMISTIC_MT_CONCURRENCY: int | None = None
+
+    # ---- Translation cache (mt_client.py LRU) ----------------------------
+    # Per-process cache of (source_text, target_lang) -> translation.
+    # Hits skip the mt round-trip entirely; for repetitive content
+    # (Quranic recitation, common phrases) hit rate climbs to 30-60% in
+    # a session. Set to 0 to disable.
+    MT_CACHE_MAX_ENTRIES: int = 1000
 
     # ---- Misc -------------------------------------------------------------
     LOG_LEVEL: str = "INFO"
     LIBOPUS_PATH: str | None = None  # override autodetect
+
+    # ---- ENV-aware default fill-in ---------------------------------------
+    # Runs after pydantic loads explicit env vars. Only sets fields that
+    # were left unset (None) — explicit env-var values always win.
+    @model_validator(mode="after")
+    def _apply_env_defaults(self) -> "Settings":
+        if self.PACKET_GAP_MS is None:
+            self.PACKET_GAP_MS = 250 if self.ENV == "production" else 400
+        if self.OPTIMISTIC_MT_CONCURRENCY is None:
+            self.OPTIMISTIC_MT_CONCURRENCY = 4 if self.ENV == "production" else 2
+        return self
 
 
 _settings: Settings | None = None
