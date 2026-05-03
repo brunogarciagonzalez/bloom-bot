@@ -91,7 +91,10 @@ async def amain() -> int:
     bot = CaptionsBot()
     bot.settings = settings
     stt = SttClient(str(settings.STT_URL))
-    mt = MtClient(str(settings.MT_URL))
+    mt = MtClient(
+        str(settings.MT_URL),
+        cache_max_entries=settings.MT_CACHE_MAX_ENTRIES,
+    )
     pipeline = build_pipeline(bot=bot, mt=mt)
     manager = VoiceManager(client=bot, settings=settings, stt=stt, pipeline=pipeline)
     bot.captions_manager = manager
