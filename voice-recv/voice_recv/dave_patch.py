@@ -135,6 +135,50 @@ def _dave_aware_callback(self: AudioReader, packet_data: bytes) -> None:
         self.stop()
 
 
+def _install_opus_fault_tolerance() -> None:
+    """Stop one corrupted packet from killing the whole session.
+
+    Default behavior in discord-ext-voice-recv: if the opus decoder
+    raises (e.g. `OpusError: corrupted stream`), the exception
+    propagates up through OpusEventDecoder.pop_data -> PacketRouter.
+    _do_run -> PacketRouter.run, where it's logged but the router
+    thread *exits*. No more audio is processed for the rest of the
+    session.
+
+    This happens routinely when the bot joins a VC where users are
+    already mid-utterance — DAVE keys haven't ratcheted to include
+    the bot's identity yet, so the first 1-N packets decrypt to
+    garbage opus. With multiple already-speaking users at join time
+    the chance of hitting one bad packet within seconds is high.
+
+    Fix: monkey-patch OpusEventDecoder._process_packet to catch
+    OpusError and return None. None propagates up as "no data this
+    packet" — pop_data returns None, PacketRouter loops, life goes
+    on. The dropped packet is one ~20 ms frame; inaudible.
+    """
+    from discord.ext.voice_recv.opus import PacketDecoder
+
+    if getattr(PacketDecoder, "_opus_fault_tolerant", False):
+        return
+
+    _orig_process_packet = PacketDecoder._process_packet
+
+    def _safe_process_packet(self, packet):
+        try:
+            return _orig_process_packet(self, packet)
+        except discord.opus.OpusError as exc:
+            log.debug(
+                "opus decode failed (skipping packet) ssrc=%s: %s",
+                getattr(packet, "ssrc", "?"),
+                exc,
+            )
+            return None
+
+    PacketDecoder._process_packet = _safe_process_packet
+    PacketDecoder._opus_fault_tolerant = True
+    log.info("opus fault tolerance installed (PacketDecoder)")
+
+
 _applied = False
 
 
@@ -145,5 +189,6 @@ def apply(libopus_path: str | None = None) -> None:
     if _applied:
         return
     AudioReader.callback = _dave_aware_callback
+    _install_opus_fault_tolerance()
     _applied = True
     log.info("DAVE-aware AudioReader.callback installed")
